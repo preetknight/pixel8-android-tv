@@ -25,6 +25,7 @@ CFLAGS=(
   -mbranch-protection=pac-ret
 )
 
+clang "${CFLAGS[@]}" -c kernel/dp_hdr_pq.c  -o build/dp_hdr_pq.ko
 clang "${CFLAGS[@]}" -c kernel/dp_hdr_hlg.c -o build/dp_hdr_hlg.ko
 clang "${CFLAGS[@]}" -c kernel/dp_hdr_sdr.c -o build/dp_hdr_sdr.ko
 

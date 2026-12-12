@@ -28,9 +28,16 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
+    // 1. Clear BT.2020 colorimetry bits in AVI InfoFrame back to standard sRGB/BT.709
+    u32 avi0 = readl_raw(base + 0xc40);
+    avi0 &= ~0x00ffc000U;
+    writel_raw(avi0, base + 0xc40);
+
+    // 2. Keep Generic/SPD InfoFrame type 0x87 (CEA-861 DRM)
     u32 pkt = readl_raw(base + 0xc10);
     writel_raw((pkt & ~0xffU) | 0x87U, base + 0xc10);
 
+    // 3. Explicit EOTF=0 (Traditional Gamma SDR) so OLED TVs cleanly exit HDR mode
     writel_raw(0x00000000U, base + 0xc60);
     writel_raw(0x00000000U, base + 0xc64);
     writel_raw(0x00000000U, base + 0xc68);

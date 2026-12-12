@@ -1,0 +1,6 @@
+id=dp_hdr10
+name=Pixel 8 External DisplayPort HDR10 PQ
+version=v1.0
+versionCode=1
+author=preetknight
+description=Unlocks native BT2100_PQ HDR10 output on Google Pixel 8 external DisplayPort in libexynosdisplay.so
