@@ -14,14 +14,19 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         MAP_INO="$(awk '/libexynosdisplay\.so/ {print $5; exit}' /proc/$HWC_PID/maps 2>/dev/null)"
     fi
     if [ -n "$MOD_INO" ] && [ "$MOD_INO" != "$MAP_INO" ]; then
+        OLD_SS_PID="$(pidof system_server 2>/dev/null)"
         stop surfaceflinger
         stop vendor.hwcomposer-3
         sleep 1
         start vendor.hwcomposer-3
         sleep 1
         start surfaceflinger
+        # Wait for the NEW system_server + SystemUI (not the old dying one!) to finish starting
         for i in $(seq 1 90); do
-            if service check SurfaceFlinger 2>/dev/null | grep -q ": found" && \
+            NEW_SS_PID="$(pidof system_server 2>/dev/null)"
+            if [ -n "$NEW_SS_PID" ] && [ "$NEW_SS_PID" != "$OLD_SS_PID" ] && \
+               [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \
+               service check SurfaceFlinger 2>/dev/null | grep -q ": found" && \
                service check statusbar 2>/dev/null | grep -q ": found" && \
                dumpsys window 2>/dev/null | grep -q "mCurrentFocus="; then
                 break
@@ -36,7 +41,7 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         for p in $(ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
             kill "$p" 2>/dev/null
         done
-        nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 &
+        nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
     fi
 fi
 
@@ -64,5 +69,5 @@ cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
 cmd window user-rotation -d 0 lock 1 2>/dev/null
 
 export BOOTCLASSPATH="$(echo "$BOOTCLASSPATH" | sed 's/set_4k_hdr\.dex/keep_4k_hdr.dex/')"
-nohup app_process /system/bin Keep4KHDR >/data/local/tmp/keep4k.log 2>&1 &
-nohup /data/local/tmp/auto_hdr.sh >/dev/null 2>&1 &
+nohup app_process /system/bin Keep4KHDR >/data/local/tmp/keep4k.log 2>&1 </dev/null &
+nohup /data/local/tmp/auto_hdr.sh >/dev/null 2>&1 </dev/null &

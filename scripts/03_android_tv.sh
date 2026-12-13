@@ -37,13 +37,18 @@ settings put global policy_control immersive.status=*
 ime enable org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService
 ime set org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService
 
-# 8. Launch HideStatusBar daemon ONLY if not already running
+# 8. Launch HideStatusBar daemon ONLY if not already running (cleanly disables clock, status icons, notifications)
 if ! ps -A | grep -v grep | grep -qi "hide_statusbar"; then
-    nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 &
+    nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
 fi
 
-# 9. Mirror settings and keep awake
+# 9. Force Screen Mirroring globally & prevent desktop mode prompt
 settings put secure mirror_built_in_display 1
+settings put global force_desktop_mode_on_external_displays 0
+device_config override lse_desktop_experience com.android.server.display.feature.flags.enable_display_content_mode_management false 2>/dev/null
+device_config override lse_desktop_experience com.android.window.flags.enable_projected_display_desktop_mode false 2>/dev/null
+device_config override systemui com.android.systemui.enable_compose_external_display_dialog false 2>/dev/null
+
 svc power stayon true
 settings put system screen_off_timeout 2147483647
 
@@ -65,17 +70,41 @@ fi
 
 # 13. Background watcher daemon:
 # - Auto-enables connected external display
+# - Auto-confirms Mirroring if External Display dialog appears on any new TV
+# - Auto-heals HideStatusBar if system_server or SystemUI ever restarts
 # - Permanently ensures touchscreen remains dead and unloaded
 while true; do
+    # Keep touchscreen completely unloaded
     rmmod goodix_brl_touch 2>/dev/null
     if [ -e /sys/bus/platform/drivers/goodix_ts/goodix_ts.0 ]; then
         echo -n goodix_ts.0 > /sys/bus/platform/drivers/goodix_ts/unbind 2>/dev/null
     fi
 
+    # Explicitly ensure any connected external displays are enabled
     ext_ids=$(cmd display get-displays --type external -i 2>/dev/null)
-    for id in $ext_ids 2; do
-        cmd display enable-display "$id" >/dev/null 2>&1
+    for id in $ext_ids; do
+        if [ -n "$id" ]; then
+            cmd display enable-display "$id" >/dev/null 2>&1
+        fi
     done
 
-    sleep 5
+    # Self-healing HideStatusBar: re-bind automatically after any system_server / SystemUI restart
+    if [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \
+       dumpsys statusbar 2>/dev/null | grep -q "mDisableRecords.size=0"; then
+        for p in $(ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
+            kill "$p" 2>/dev/null
+        done
+        nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
+    fi
+
+    # If External Display Connection Dialog pops up on ANY new TV:
+    # Auto-check "Don't ask again" and auto-click "Mirror display"
+    if dumpsys window 2>/dev/null | grep -q "mCurrentFocus=Window{.*SystemUIDialog.*}"; then
+        # Tap "Remember choice" checkbox then "Mirror display" button
+        input tap 500 668 2>/dev/null
+        sleep 0.2
+        input tap 912 884 2>/dev/null
+    fi
+
+    sleep 3
 done &
