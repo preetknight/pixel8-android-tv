@@ -59,8 +59,8 @@ settings put secure charge_optimization_mode 1
 settings put system screen_brightness_mode 0
 settings put system screen_brightness 0
 
-# 11. Set GlassTV as home launcher
-cmd package set-home-activity com.techgenius.tvoslauncher/.MainActivity
+# 11. Set PreetKnight Glass Launcher as home launcher
+cmd package set-home-activity com.preetknight.glasstv/.MainActivity
 
 # 12. Ensure Touchscreen Kernel Module is completely unloaded
 rmmod goodix_brl_touch 2>/dev/null
@@ -72,6 +72,7 @@ fi
 # - Auto-enables connected external display
 # - Auto-confirms Mirroring if External Display dialog appears on any new TV
 # - Auto-heals HideStatusBar if system_server or SystemUI ever restarts
+# - Auto-heals USB-C PD charging if Pixel 8 max77759 FRS hotplug bug leaves sink_enabled=N
 # - Permanently ensures touchscreen remains dead and unloaded
 while true; do
     # Keep touchscreen completely unloaded
@@ -91,10 +92,26 @@ while true; do
     # Self-healing HideStatusBar: re-bind automatically after any system_server / SystemUI restart
     if [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \
        dumpsys statusbar 2>/dev/null | grep -q "mDisableRecords.size=0"; then
-        for p in $(ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
+        for p in $(/system/bin/ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
             kill "$p" 2>/dev/null
         done
         nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
+    fi
+
+    # Self-healing USB-C PD charging: fixes Pixel 8 max77759 FRS bug where replugging HDMI+PD leaves online=0
+    PD_CUR="$(cat /sys/class/power_supply/tcpm-source-psy-i2c-max77759tcpc/current_max 2>/dev/null)"
+    if [ "$(cat /sys/class/typec/port0/power_role 2>/dev/null)" = "source [sink]" ] && \
+       [ "$(cat /sys/class/power_supply/tcpm-source-psy-i2c-max77759tcpc/online 2>/dev/null)" = "0" ] && \
+       [ -n "$PD_CUR" ] && [ "$PD_CUR" -gt 0 ] 2>/dev/null; then
+        echo sink > /sys/class/typec/port0/port_type 2>/dev/null
+        sleep 4
+        if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+           ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "activeMode=.*resolution=3840x2160"; then
+            echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
+            sleep 1
+            echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
+            sleep 2
+        fi
     fi
 
     # If External Display Connection Dialog pops up on ANY new TV:

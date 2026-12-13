@@ -1,6 +1,8 @@
 import java.lang.reflect.*;
 
 public class Keep4KHDR {
+    static final long INTERNAL_ID = 4619827078044484352L;
+
     static int findBestModeId(Object dynInfo) {
         try {
             Field modesField = dynInfo.getClass().getDeclaredField("supportedDisplayModes");
@@ -20,10 +22,17 @@ public class Keep4KHDR {
                 } catch (Throwable ignored) {
                     try { fps = mc.getDeclaredField("vsyncRate").getFloat(m); } catch (Throwable ignored2) {}
                 }
-                // Prefer 3840x2160 over 4096x2160/1080p, and ~60Hz over 30Hz/24Hz
+                // Prefer 3840x2160, and 59.94Hz (exact 2.5x of 23.976fps movies) over 60.00Hz
                 long pixels = (long) w * h;
                 if (w == 3840 && h == 2160) pixels += 100_000_000L;
-                int hzBonus = (fps >= 59.0f && fps <= 61.0f) ? 10_000_000 : (int) (fps * 1000);
+                long hzBonus;
+                if (fps >= 59.80f && fps <= 59.97f) {
+                    hzBonus = 20_000_000L; // 59.94Hz exact cinema cadence
+                } else if (fps > 59.97f && fps <= 61.0f) {
+                    hzBonus = 10_000_000L; // 60.00Hz fallback
+                } else {
+                    hzBonus = (long) (fps * 1000);
+                }
                 long score = pixels + hzBonus;
                 if (score > bestScore) {
                     bestScore = score;
@@ -34,6 +43,15 @@ public class Keep4KHDR {
         } catch (Throwable t) {
             return 0;
         }
+    }
+
+    static void setInternalPower(Method getToken, Method setPower, int mode) {
+        try {
+            Object intToken = getToken.invoke(null, INTERNAL_ID);
+            if (intToken != null) {
+                setPower.invoke(null, intToken, mode);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void main(String[] args) {
@@ -50,17 +68,19 @@ public class Keep4KHDR {
             Method setSpecs = sc.getDeclaredMethod("setDesiredDisplayModeSpecs", ibinderCls, Array.newInstance(specsCls, 0).getClass());
             Method overrideHdr = dc.getDeclaredMethod("overrideHdrTypes", ibinderCls, int[].class);
             Method getDynInfo = sc.getDeclaredMethod("getDynamicDisplayInfo", long.class);
+            Method setPower = sc.getDeclaredMethod("setDisplayPowerMode", ibinderCls, int.class);
 
             Field defaultModeField = specsCls.getDeclaredField("defaultMode");
             Field tokenField = specsCls.getDeclaredField("displayToken");
             Field allowGroupField = specsCls.getDeclaredField("allowGroupSwitching");
 
             long lastHandledId = -1;
+            int lastInternalPower = -1;
             while (true) {
                 long[] ids = (long[]) getIds.invoke(null);
                 boolean foundExternal = false;
                 for (long id : ids) {
-                    if (id != 4619827078044484352L) {
+                    if (id != INTERNAL_ID) {
                         foundExternal = true;
                         Object token = getToken.invoke(null, id);
                         if (id != lastHandledId) {
@@ -77,7 +97,7 @@ public class Keep4KHDR {
                                 Object specs = getSpecs.invoke(null, token);
                                 defaultModeField.setInt(specs, targetMode);
                                 tokenField.set(specs, token);
-                                allowGroupField.setBoolean(specs, false);
+                                allowGroupField.setBoolean(specs, true);
                                 Object specsArray = Array.newInstance(specsCls, 1);
                                 Array.set(specsArray, 0, specs);
                                 setSpecs.invoke(null, token, specsArray);
@@ -86,10 +106,23 @@ public class Keep4KHDR {
                         }
                     }
                 }
-                if (!foundExternal) {
+                if (foundExternal) {
+                    // Power off built-in phone OLED panel while TV mirroring runs (zero GPU waste, zero burn-in)
+                    if (lastInternalPower != 0) {
+                        setInternalPower(getToken, setPower, 0);
+                        lastInternalPower = 0;
+                        System.out.println("Internal OLED powered OFF (external TV active)");
+                    }
+                } else {
                     lastHandledId = -1;
+                    // Safety: immediately wake internal phone OLED if HDMI is unplugged
+                    if (lastInternalPower != 2) {
+                        setInternalPower(getToken, setPower, 2);
+                        lastInternalPower = 2;
+                        System.out.println("Internal OLED powered ON (external TV disconnected)");
+                    }
                 }
-                Thread.sleep(500);
+                Thread.sleep(5000);
             }
         } catch (Throwable t) {
             t.printStackTrace(System.out);

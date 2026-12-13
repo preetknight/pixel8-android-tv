@@ -28,9 +28,9 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
-    // 1. Set AVI InfoFrame to BT.2020 (C=3 -> 0xc0 in PB2, EC=6 -> 0x60 in PB3), preserving PB1 & VIC (PB4)
+    // 1. Set AVI InfoFrame to BT.2020 + RGB Full Range (C=3 -> 0xc0 in PB2, EC=6 + Q=2 -> 0x68 in PB3), preserving PB1 & VIC (PB4)
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ff0000U) | 0x00600000U;
+    avi0 = (avi0 & ~0x00ff0000U) | 0x00680000U;
     avi0 = (avi0 & ~0x0000c000U) | 0x0000c000U;
     writel_raw(avi0, base + 0xc40);
 

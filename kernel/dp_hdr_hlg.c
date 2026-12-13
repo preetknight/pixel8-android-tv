@@ -28,6 +28,11 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
+    // 1. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3)
+    u32 avi0 = readl_raw(base + 0xc40);
+    avi0 = (avi0 & ~0x00ffc000U) | 0x00080000U;
+    writel_raw(avi0, base + 0xc40);
+
     u32 pkt = readl_raw(base + 0xc10);
     writel_raw((pkt & ~0xffU) | 0x87U, base + 0xc10);
 

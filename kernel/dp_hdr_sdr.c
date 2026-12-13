@@ -28,9 +28,9 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
-    // 1. Clear BT.2020 colorimetry bits in AVI InfoFrame back to standard sRGB/BT.709
+    // 1. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3) to match Android's 0-255 sRGB output
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 &= ~0x00ffc000U;
+    avi0 = (avi0 & ~0x00ffc000U) | 0x00080000U;
     writel_raw(avi0, base + 0xc40);
 
     // 2. Keep Generic/SPD InfoFrame type 0x87 (CEA-861 DRM)

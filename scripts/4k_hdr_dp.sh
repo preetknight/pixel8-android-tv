@@ -21,10 +21,11 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         start vendor.hwcomposer-3
         sleep 1
         start surfaceflinger
-        # Wait for the NEW system_server + SystemUI (not the old dying one!) to finish starting
-        for i in $(seq 1 90); do
+        # Wait for system_server + SystemUI to settle (handles both system_server restart and in-place survival)
+        for i in $(seq 1 60); do
             NEW_SS_PID="$(pidof system_server 2>/dev/null)"
-            if [ -n "$NEW_SS_PID" ] && [ "$NEW_SS_PID" != "$OLD_SS_PID" ] && \
+            if [ -n "$NEW_SS_PID" ] && \
+               ( [ "$NEW_SS_PID" != "$OLD_SS_PID" ] || [ "$i" -ge 8 ] ) && \
                [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \
                service check SurfaceFlinger 2>/dev/null | grep -q ": found" && \
                service check statusbar 2>/dev/null | grep -q ": found" && \
@@ -38,7 +39,7 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         input keyevent 82 2>/dev/null
         input keyevent 3 2>/dev/null
         settings put system screen_brightness 0 2>/dev/null
-        for p in $(ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
+        for p in $(/system/bin/ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
             kill "$p" 2>/dev/null
         done
         nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
@@ -68,6 +69,15 @@ cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
 cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
 cmd window user-rotation -d 0 lock 1 2>/dev/null
 
+# Tag initial SDR desktop as RGB Full Range (Q=2) so LG/OLED Video Range: Auto never crushes blacks
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+    insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
+fi
+
+for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|auto_hdr\.sh" | grep -v grep | awk '{print $2}'); do
+    kill "$p" 2>/dev/null
+done
 export BOOTCLASSPATH="$(echo "$BOOTCLASSPATH" | sed 's/set_4k_hdr\.dex/keep_4k_hdr.dex/')"
 nohup app_process /system/bin Keep4KHDR >/data/local/tmp/keep4k.log 2>&1 </dev/null &
 nohup /data/local/tmp/auto_hdr.sh >/dev/null 2>&1 </dev/null &
