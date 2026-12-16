@@ -1,7 +1,6 @@
 # Google TV Streamer Remote — Star (MACRO_1), YouTube (BUTTON_3), Netflix (BUTTON_4)
 # intentionally unmapped here so tv_mouse handles them cleanly without leaking stray keys to apps.
 key 116   POWER         WAKE
-key 217   ASSIST
 
 key 103   DPAD_UP
 key 108   DPAD_DOWN

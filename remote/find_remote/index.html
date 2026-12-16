@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find My TV Remote</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0e14;color:#fff;font-family:-apple-system,system-ui,sans-serif}
+  .card{background:#161c2a;border:1px solid #2b354b;border-radius:20px;padding:32px 24px;width:90%;max-width:360px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+  h1{margin:0 0 8px;font-size:22px} p{margin:0 0 24px;color:#94a3b8;font-size:14px}
+  button{width:100%;padding:16px;border-radius:14px;border:0;font-size:16px;font-weight:700;cursor:pointer;margin-bottom:12px}
+  .ring{background:#2563eb;color:#fff} .ring:active{background:#1d4ed8}
+  .stop{background:#272f42;color:#e2e8f0} .stop:active{background:#334155}
+  #st{min-height:20px;font-size:13px;color:#34d399;margin-top:6px}
+</style></head><body><div class="card">
+  <h1>Find My TV Remote</h1>
+  <p>Pixel 8 Android TV • Google TV Remote</p>
+  <button class="ring" onclick="go('ring')">Ring Remote (30s)</button>
+  <button class="stop" onclick="go('stop')">Stop Ringing</button>
+  <div id="st"></div>
+</div><script>
+async function go(a){
+  document.getElementById("st").textContent = a==="ring" ? "Sending ring signal..." : "Stopping...";
+  try{ const r = await fetch("/cgi-bin/"+a); document.getElementById("st").textContent = await r.text(); }
+  catch(e){ document.getElementById("st").textContent = "Error: "+e; }
+}
+</script></body></html>

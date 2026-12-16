@@ -47,6 +47,11 @@ if ! pidof tv_mouse >/dev/null 2>&1; then
     nohup /data/adb/kiosk/tv_mouse >/dev/null 2>&1 </dev/null &
 fi
 
+# 8c. Launch Find My Remote LAN web trigger (http://<pixel-ip>:8765)
+if ! pidof httpd >/dev/null 2>&1; then
+    /data/adb/magisk/busybox httpd -p 8765 -h /data/adb/kiosk/find_remote
+fi
+
 # 9. Force Screen Mirroring globally & prevent desktop mode prompt
 settings put secure mirror_built_in_display 1
 settings put global force_desktop_mode_on_external_displays 0

@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -29,6 +30,10 @@ public final class BleIrProgrammer {
     private static final UUID UUID_IR_KEY_ID       = UUID.fromString("D343BFC2-5A21-4F05-BC7D-AF01F617B664");
     private static final UUID UUID_IR_CODE         = UUID.fromString("D343BFC3-5A21-4F05-BC7D-AF01F617B664");
     private static final UUID UUID_IR_SUPPRESS     = UUID.fromString("D343BFC4-5A21-4F05-BC7D-AF01F617B664");
+
+    private static final UUID UUID_FMR_SERVICE     = UUID.fromString("18030001-5A21-4F05-BC7D-AF01F617B664");
+    private static final UUID UUID_FMR_CHAR        = UUID.fromString("18030002-5A21-4F05-BC7D-AF01F617B664");
+    private static final UUID UUID_CCCD            = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
 
     public interface Callback {
         void onProgress(String message);
@@ -108,6 +113,135 @@ public final class BleIrProgrammer {
             }
         } catch (SecurityException e) {
             finish(cb, false, "Bluetooth permission denied.");
+        }
+    }
+
+    public void ringRemote(BluetoothDevice device, int durationSeconds, Callback cb) {
+        cancel();
+        finished = false;
+        postProgress(cb, durationSeconds > 0 ? "Ringing " + safeName(device) + "..." : "Stopping remote ring...");
+
+        timeoutRunnable = () -> {
+            if (!finished) {
+                finish(cb, false, "Timed out ringing remote. Make sure remote is in Bluetooth range.");
+            }
+        };
+        mainHandler.postDelayed(timeoutRunnable, 10000);
+
+        FmrGattCallback fmrCb = new FmrGattCallback(this, durationSeconds, cb);
+        try {
+            activeGatt = device.connectGatt(context, false, fmrCb, BluetoothDevice.TRANSPORT_LE);
+            if (activeGatt == null) {
+                finish(cb, false, "Failed to open BLE connection for Find My Remote.");
+            }
+        } catch (SecurityException e) {
+            finish(cb, false, "Bluetooth permission denied.");
+        }
+    }
+
+    private static final class FmrGattCallback extends BluetoothGattCallback {
+        private final BleIrProgrammer owner;
+        private final int durationSec;
+        private final Callback cb;
+        private BluetoothGattCharacteristic fmrChar;
+
+        FmrGattCallback(BleIrProgrammer owner, int durationSec, Callback cb) {
+            this.owner = owner;
+            this.durationSec = durationSec;
+            this.cb = cb;
+        }
+
+        @Override
+        public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+            Log.i(TAG, "FMR onConnectionStateChange status=" + status + " newState=" + newState);
+            if (owner.finished) {
+                closeQuietly(gatt);
+                return;
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                owner.finish(cb, false, "Find My Remote connect failed (" + status + ").");
+                return;
+            }
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                try {
+                    gatt.discoverServices();
+                } catch (SecurityException e) {
+                    owner.finish(cb, false, "Bluetooth permission missing.");
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (!owner.finished) {
+                    owner.finish(cb, false, "Remote disconnected before ringing.");
+                }
+            }
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+            Log.i(TAG, "FMR onServicesDiscovered status=" + status);
+            if (owner.finished) return;
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                owner.finish(cb, false, "Service discovery failed (" + status + ").");
+                return;
+            }
+            BluetoothGattService svc = gatt.getService(UUID_FMR_SERVICE);
+            if (svc == null) {
+                owner.finish(cb, false, "This remote does not support Find My Remote buzzer (18030001).");
+                return;
+            }
+            fmrChar = svc.getCharacteristic(UUID_FMR_CHAR);
+            if (fmrChar == null) {
+                owner.finish(cb, false, "Find My Remote characteristic (18030002) not found.");
+                return;
+            }
+            try {
+                BluetoothGattDescriptor cccd = fmrChar.getDescriptor(UUID_CCCD);
+                if (cccd != null) {
+                    gatt.setCharacteristicNotification(fmrChar, true);
+                    int r = gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                    if (r == BluetoothStatusCodes.SUCCESS) {
+                        return; // continue in onDescriptorWrite
+                    }
+                }
+                sendRingCommand(gatt);
+            } catch (SecurityException e) {
+                owner.finish(cb, false, "Bluetooth permission missing.");
+            }
+        }
+
+        @Override
+        public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
+            Log.i(TAG, "FMR onDescriptorWrite status=" + status);
+            if (owner.finished) return;
+            sendRingCommand(gatt);
+        }
+
+        private void sendRingCommand(BluetoothGatt gatt) {
+            if (fmrChar == null) return;
+            int sec = Math.max(0, Math.min(300, durationSec));
+            byte[] payload = new byte[]{ 0x00, (byte) ((sec >> 8) & 0xFF), (byte) (sec & 0xFF) };
+            Log.i(TAG, "FMR writing duration=" + sec + "s");
+            try {
+                int r = gatt.writeCharacteristic(fmrChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                if (r != BluetoothStatusCodes.SUCCESS) {
+                    owner.finish(cb, false, "Failed to send ring command (code " + r + ").");
+                }
+            } catch (SecurityException e) {
+                owner.finish(cb, false, "Bluetooth permission missing.");
+            }
+        }
+
+        @Override
+        public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic ch, int status) {
+            Log.i(TAG, "FMR onCharacteristicWrite status=" + status);
+            if (owner.finished) return;
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                String msg = durationSec > 0
+                        ? "Remote is ringing (" + durationSec + "s)! Press any button on remote to stop."
+                        : "Remote ring stopped.";
+                owner.finish(cb, true, msg);
+            } else {
+                owner.finish(cb, false, "Remote rejected ring command (status " + status + ").");
+            }
         }
     }
 

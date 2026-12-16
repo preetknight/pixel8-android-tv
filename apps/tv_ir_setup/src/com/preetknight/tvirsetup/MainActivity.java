@@ -44,13 +44,21 @@ public class MainActivity extends Activity {
         buildUi();
         ensurePermissionAndRefresh();
 
-        // Optional ADB/Intent trigger: --es brand LG
-        String autoBrand = getIntent() != null ? getIntent().getStringExtra("brand") : null;
-        if (autoBrand != null && !autoBrand.isEmpty()) {
-            for (IrEncoder.TvProfile p : profiles) {
-                if (p.id.equalsIgnoreCase(autoBrand)) {
-                    statusBanner.postDelayed(() -> applyProfile(p), 400);
-                    break;
+        // Optional ADB/Intent triggers: --es brand LG, --ez ring true, --ez stop_ring true
+        if (getIntent() != null) {
+            if (getIntent().getBooleanExtra("ring", false)) {
+                statusBanner.postDelayed(() -> triggerRing(30), 300);
+            } else if (getIntent().getBooleanExtra("stop_ring", false)) {
+                statusBanner.postDelayed(() -> triggerRing(0), 300);
+            } else {
+                String autoBrand = getIntent().getStringExtra("brand");
+                if (autoBrand != null && !autoBrand.isEmpty()) {
+                    for (IrEncoder.TvProfile p : profiles) {
+                        if (p.id.equalsIgnoreCase(autoBrand)) {
+                            statusBanner.postDelayed(() -> applyProfile(p), 400);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -92,12 +100,18 @@ public class MainActivity extends Activity {
         titleCol.addView(remoteInfoView);
         header.addView(titleCol);
 
-        TextView hint = new TextView(this);
-        hint.setText("Programs Power  •  Vol+  •  Vol-  •  Mute over IR");
-        hint.setTextColor(Color.parseColor("#60A5FA"));
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hint.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(hint);
+        TextView ringBtn = new TextView(this);
+        ringBtn.setText("Ring Remote");
+        ringBtn.setTextColor(Color.WHITE);
+        ringBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        ringBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        ringBtn.setBackgroundResource(R.drawable.card_selector);
+        ringBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
+        ringBtn.setFocusable(true);
+        ringBtn.setFocusableInTouchMode(true);
+        ringBtn.setClickable(true);
+        ringBtn.setOnClickListener(v -> triggerRing(30));
+        header.addView(ringBtn);
 
         root.addView(header);
 
@@ -241,6 +255,43 @@ public class MainActivity extends Activity {
         gd.setCornerRadius(dp(10));
         gd.setStroke(dp(1), Color.parseColor(borderHex));
         statusBanner.setBackground(gd);
+    }
+
+    private void triggerRing(int seconds) {
+        if (busy) return;
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            ensurePermissionAndRefresh();
+            return;
+        }
+        BluetoothDevice remote = programmer.findBondedRemote();
+        if (remote == null) {
+            setBanner("No paired Google TV Remote found.", "#3B1519", "#EF4444");
+            return;
+        }
+        busy = true;
+        setBanner(seconds > 0 ? "Sending Find My Remote ring..." : "Stopping remote ring...", "#1E293B", "#60A5FA");
+        programmer.ringRemote(remote, seconds, new RingCallback(this));
+    }
+
+    private static final class RingCallback implements BleIrProgrammer.Callback {
+        private final MainActivity act;
+
+        RingCallback(MainActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onProgress(String message) {
+            act.setBanner(message, "#1E293B", "#60A5FA");
+        }
+
+        @Override
+        public void onComplete(boolean success, String message) {
+            act.busy = false;
+            act.setBanner((success ? "✓ " : "✗ ") + message,
+                    success ? "#0F2E22" : "#3B1519",
+                    success ? "#10B981" : "#EF4444");
+        }
     }
 
     private void applyProfile(IrEncoder.TvProfile profile) {

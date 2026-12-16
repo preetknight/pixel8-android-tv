@@ -1,0 +1,5 @@
+#!/system/bin/sh
+echo "Content-Type: text/plain"
+echo ""
+am broadcast -n com.preetknight.tvirsetup/.FindRemoteReceiver -a com.preetknight.tvirsetup.STOP_RING >/dev/null 2>&1
+echo "Stopped ringing."
