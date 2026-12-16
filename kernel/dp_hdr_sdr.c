@@ -28,30 +28,40 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
-    // 1. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3) to match Android's 0-255 sRGB output
+    // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
+    u32 pkt = readl_raw(base + 0xc10);
+    writel_raw((pkt & ~0xffU) | 0x83U, base + 0xc10);
+    writel_raw(0x676f6f47U, base + 0xc60);
+    writel_raw(0x0000656cU, base + 0xc64);
+    writel_raw(0x676f6f47U, base + 0xc68);
+    writel_raw(0x5020656cU, base + 0xc6c);
+    writel_raw(0x6c657869U, base + 0xc70);
+    writel_raw(0x00565420U, base + 0xc74);
+    writel_raw(0x00000001U, base + 0xc78);
+
+    // 2. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3) to match Android's 0-255 sRGB output
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ffc000U) | 0x00080000U;
+    avi0 = (avi0 & ~0x00ffc060U) | 0x00080000U;
     writel_raw(avi0, base + 0xc40);
 
-    // 2. Keep Generic/SPD InfoFrame type 0x87 (CEA-861 DRM)
-    u32 pkt = readl_raw(base + 0xc10);
-    writel_raw((pkt & ~0xffU) | 0x87U, base + 0xc10);
+    // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot (0x5D84): explicit EOTF=0 (SDR) so OLED TVs cleanly exit HDR
+    writel_raw(0x4c1d8700U, base + 0xd84);
+    writel_raw(0x6ea62d00U, base + 0xd88);
+    writel_raw(0x00001a01U, base + 0xd8c);
+    writel_raw(0x00000000U, base + 0xd90);
+    writel_raw(0x00000000U, base + 0xd94);
+    writel_raw(0x00000000U, base + 0xd98);
+    writel_raw(0x00000000U, base + 0xd9c);
+    writel_raw(0x00000000U, base + 0xda0);
+    writel_raw(0x00000000U, base + 0xda4);
+    writel_raw(0x00000000U, base + 0xda8);
 
-    // 3. Explicit EOTF=0 (Traditional Gamma SDR) so OLED TVs cleanly exit HDR mode
-    writel_raw(0x00000000U, base + 0xc60);
-    writel_raw(0x00000000U, base + 0xc64);
-    writel_raw(0x00000000U, base + 0xc68);
-    writel_raw(0x00000000U, base + 0xc6c);
-    writel_raw(0x00000000U, base + 0xc70);
-    writel_raw(0x00000000U, base + 0xc74);
-    writel_raw(0x00000000U, base + 0xc78);
+    writel_raw(readl_raw(base + 0xc04) | 0x45U, base + 0xc04);
+    writel_raw((readl_raw(base + 0xc08) & ~0x10U) | 0x45U, base + 0xc08);
 
-    writel_raw(readl_raw(base + 0xc04) | 0x5U, base + 0xc04);
-    writel_raw(readl_raw(base + 0xc08) | 0x5U, base + 0xc08);
-
-    _printk("dp_hdr_sdr: sent SDR DRM(0x87, EOTF=0) + standard AVI! 5400=%08x 5c10=%08x avi0=%08x\n",
+    _printk("dp_hdr_sdr: sent full 26B SDR DRM(0x87, EOTF=0) via 0x5d84 + standard AVI! 5400=%08x 5d84=%08x avi0=%08x\n",
             readl_raw(base + 0x400),
-            readl_raw(base + 0xc10),
+            readl_raw(base + 0xd84),
             readl_raw(base + 0xc40));
 
     iounmap((void *)base);

@@ -24,7 +24,7 @@ Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a complete **4K 59.94
 - **TV Launcher & Clean UI:** Disables Pixel Launcher (`com.google.android.apps.nexuslauncher`), sets **PreetKnight Glass Launcher** (`com.preetknight.glasstv/.MainActivity`) as the home launcher, disables lockscreen/keyguard, hides navigation bars/cutout (`noCutout` overlay + `immersive.status=*` + self-healing `HideStatusBar` watchdog), and switches the on-screen keyboard to **LeanKeyboard** (`org.liskovsoft.androidtv.rukeyboard`).
 - **4K Landscape Lock:** Permanently locks orientation to landscape (`user_rotation 1`, `set-ignore-orientation-request -d 0 true`) and sets `wm size 2160x3840 -d 0` + `wm density 640 -d 0` (native `3840x2160` render buffer at `960x540 dp` TV layout scaling).
 - **Android 17 App Self-Update Crash Fix:** Disables Android 17's buggy `com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdateActivity` and sets `lse_desktop_experience/com.android.window.flags.enable_app_restart_after_update=false` so updating running apps (such as **Nuvio**) never crashes `SystemUI` into a locked black screen.
-- **External Display Auto-Wake (`ALL_INCLUDING_DISABLED`):** Uses `cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i` to wake external displays even if they initialize in a disabled state after reboot.
+- **External Display Auto-Wake & 4K Mirror Self-Heal (`ALL_INCLUDING_DISABLED`):** Uses `cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i` to wake external displays even if disabled at boot, and automatically heals Android's rare boot race where DisplayManager lags on stale `1920x1080` (`0` layers) while SurfaceFlinger is at `3840x2160`.
 - **Self-Healing USB-C PD Charging (`max77759` FRS Bug Fix):** Detects Pixel 8's `max77759` Fast Role Swap quirk (`current_max > 0` with `tcpm/online=0`) and resets `/sys/class/typec/port0/port_type` (`sink`) automatically so fast charging resumes within seconds.
 - **24/7 TV Box Power & Ghost-Touch Prevention:** Caps charging at 80% (`charge_optimization_mode 1`), keeps the device awake (`svc power stayon true`), unbinds the internal touchscreen driver (`goodix_ts.0` / `goodix_brl_touch`), and enables persistent wireless ADB (`service.adb.tcp.port 5555`).
 
@@ -39,15 +39,17 @@ Stock Pixel 8 `/vendor/lib64/libexynosdisplay.so` hides HDR10 and `ColorMode::BT
 - **`gs101::ExynosExternalDisplayModule::getColorModes` / `getRenderIntents`:** Advertises **`ColorMode::BT2100_PQ (11)`** with `RenderIntent::COLORIMETRIC (0)`.
 - **`setColorModeWithRenderIntent` / `setColorMode`:** Maps `BT2100_PQ (11)` → `ColorMode::NATIVE (0)` in `ColorManager` / `libdisplaycolor` for **100% identity DPU passthrough**.
 - **`ExynosExternalDisplay::getHDRException`:** Forces GPU `RenderEngine` client composition for HDR layers on External Display so HDR10 video (`BT2020_ITU_PQ`) passes through 1:1 while SDR UI/subtitles (`V0_SRGB`) convert cleanly into `BT2020_PQ`.
+- **`ExynosLayer::setLayerPerFrameMetadata` (Patch #7):** Enables one-shot HWC2 logging of each movie's real **SMPTE 2086** (mastering display primaries + Max/Min luminance) and **CTA-861.3** (`MaxCLL` / `MaxFALL`) metadata whenever it changes (cached by SurfaceFlinger—zero per-frame overhead).
+- **4K 60fps YouTube Freeze Fix (`media_codecs_c2.xml`):** Caps Pixel 8's BigWave AV1 decoder (`c2.google.av1.decoder`) at **4K @ 30fps** (`blocks-per-second = 972000`, `performance-point-3840x2160 = 30`) while keeping 1080p60 & 4K24/30 AV1 active—so heavy **4K 60fps 10-bit HDR YouTube** streams automatically route to Pixel 8's 2× faster **100–120fps Exynos hardware VP9 decoder (`c2.exynos.vp9.decoder`)**, eliminating `VideoFrameTracker` freezes.
 - **Clean 2-Blink Boot (`late_start` HWC + SurfaceFlinger + Zygote Sync):** Because `vendor.hwcomposer-3` (`early_hal`) starts before Magisk mounts modules, `scripts/4k_hdr_dp.sh` detects the inode mismatch immediately at `late_start` (before `sys.boot_completed=1`) and reloads `vendor.hwcomposer-3`, `surfaceflinger`, and `zygote` together—so `DisplayManagerService` always binds fresh to the 4K HDR10 `SurfaceFlinger` with zero stale `1080p` / `layerStack=-1` black screens.
 
-### 4. Hardware DisplayPort InfoFrame, Instant `<5ms` `hwc-display` Auto-HDR10 & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `scripts/auto_hdr.sh`)
-- **KASLR-independent** out-of-tree `.ko` modules map the Tensor G3 DisplayPort MMIO page (`0x110f5000`) via `ioremap_prot`:
-  - `dp_hdr_pq.ko`: Sets AVI InfoFrame (`0x5c40`) to **BT.2020 + RGB Full Range (`C=3`, `EC=6`, `Q=2` → `0x6168e812`)** and programs CEA-861 DRM InfoFrame **`0x87`** (`0x5c10` / `0x5c60..0x5c78`) to **`EOTF = 2` (SMPTE ST 2084 PQ)**, DCI-P3 primaries, 1000/0.005 nits, MaxCLL=1000, MaxFALL=400.
-  - `dp_hdr_sdr.ko`: Restores standard sRGB/BT.709 colorimetry with **RGB Full Range (`Q=2` → `0x61082812`)** and sends **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** so OLED TVs cleanly exit HDR10 mode.
-  - `dp_hdr_hlg.ko`: Fallback **`EOTF = 3` (HLG)** + `Q=2` Full Range module for native HLG (`color-transfer = 7`) streams.
+### 4. Full 26-Byte DP 1.4a Dynamic Per-Movie HDR10 Metadata, "Google Pixel TV" STB SPD & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `scripts/auto_hdr.sh`)
+- **KASLR-independent** out-of-tree `.ko` modules map the Tensor G3 DisplayPort MMIO page (`0x110f5000`) via `ioremap_prot` and use Tensor G3's native **32-byte DisplayPort 1.4a InfoFrame SDP v1.3 engine (`0x5D84..0x5DA8`, `HB=00 87 1D 4C` + RS(4,2) parity `00 2D A6 6E`)**—eliminating 25-byte SPD slot truncation:
+  - `dp_hdr_pq.ko`: Accepts live per-movie `param_ops_uint` parameters (`w1..w6`) to transmit the playing movie's **exact 26-byte CTA-861.3 DRM metadata** (real mastering primaries, Max/Min luminance, `MaxCLL`, and `MaxFALL`, falling back cleanly to DCI-P3 / `1000 / 400 nits` when omitted), sets AVI InfoFrame (`0x5c40`) to **BT.2020 + RGB Full Range (`C=3`, `EC=6`, `Q=2` → `0x6168e812`)**, and sends a clean SPD InfoFrame (`0x83`) identifying the box as **`"Google"` / `"Google Pixel TV"` (`SDI = 0x01 Digital STB`)**.
+  - `dp_hdr_sdr.ko`: Restores standard sRGB/BT.709 colorimetry with **RGB Full Range (`Q=2` → `0x61082812`)**, preserves `"Google Pixel TV"` Digital STB SPD, and sends full 26-byte **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** via `0x5D84` so OLED TVs cleanly exit HDR10 mode.
+  - `dp_hdr_hlg.ko`: Fallback full 26-byte **`EOTF = 3` (HLG)** + `Q=2` Full Range + `"Google Pixel TV"` STB SPD module for native HLG (`color-transfer = 7`) streams.
 - **Instant `<5ms` Event-Driven `scripts/auto_hdr.sh`:**
-  - Hooks directly into **`hwc-display:D`** (`[ExternalDisplay] setColorModeWithRenderIntent: mode(11)` → HDR10 PQ, `mode(0|7|9)` → SDR) for near-instant **<5ms** HDR10 entry & exit across **every** video player (Nuvio, TizenTube, Kodi, VLC, Plex) with **zero `dumpsys SurfaceFlinger` polling during playback**.
+  - Hooks directly into **`hwc-display:D`** (`[ExternalDisplay] setColorModeWithRenderIntent` + `HWC2: setLayerPerFrameMetadata key(0..11)`) for near-instant **<5ms** HDR10 entry/exit and **real per-movie dynamic mastering + MaxCLL/MaxFALL passthrough** (pure-POSIX integer math, zero `awk` forks, zero `dumpsys SurfaceFlinger` polling during playback).
   - Checks `hpd=1` and `link_status=1` before any `insmod` (safe against mid-playback cable unplugs).
   - **Dynamic Mali GPU HDR Floor:** Raises `/sys/devices/platform/1f000000.mali/scaling_min_freq` to **`807 MHz`** only while HDR is active (cutting RenderEngine frame time from ~10.2 ms to **~3.8 ms** with **0 dropped frames**), then drops back to stock **`150 MHz`** on SDR/Home.
 - **LG OLED TV Tip:** Keep **`4:4:4 Pass Through = OFF`** (so LG **Real Cinema** & **TruMotion** stay enabled for smooth 24p playback). If your HDMI 2.0 adapter overrides `AVI Q=2` on `Video Range: Auto`, set **Video Range = `Full`** once on the Pixel 8 HDMI port.
@@ -92,15 +94,18 @@ A freestanding static AArch64 Linux binary (**4 KB**, **0.0% idle CPU**, **8 KB 
 │   ├── Set4KHDR.java                 # One-shot 4K 59.94Hz + HDR capability override
 │   └── Keep4KHDR.java                # Background 4K 59.94Hz mode lock + auto internal OLED power-off
 ├── kernel/
-│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: HDR10 PQ DRM 0x87 (EOTF=2) + BT.2020 Full Range AVI
-│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: SDR DRM 0x87 (EOTF=0) + Full Range AVI
-│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: HLG DRM 0x87 (EOTF=3) fallback
+│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: full 26B dynamic DP 1.4a 0x5D84 HDR10 PQ + Pixel TV STB SPD
+│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: full 26B DP 1.4a 0x5D84 SDR (EOTF=0) + Pixel TV STB SPD
+│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: full 26B DP 1.4a 0x5D84 HLG (EOTF=3) fallback
 ├── magisk/
 │   └── dp_hdr10/
 │       ├── module.prop               # Magisk module metadata
-│       ├── patch_hwc_hdr10.py        # Binary patcher for Pixel 8 /vendor/lib64/libexynosdisplay.so
-│       └── system/usr/keylayout/
-│           └── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout (prevents shortcut key leaks)
+│       ├── patch_hwc_hdr10.py        # Binary patcher for Pixel 8 /vendor/lib64/libexynosdisplay.so (+ metadata hook)
+│       └── system/
+│           ├── usr/keylayout/
+│           │   └── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout (prevents shortcut key leaks)
+│           └── vendor/etc/
+│               └── media_codecs_c2.xml         # Caps 4K60 AV1 -> 4K30 so YouTube 4K60 HDR uses 120fps VP9 HW decoder
 ├── remote/
 │   └── tv_mouse/
 │       ├── tv_mouse.c                # Freestanding 4 KB kernel /dev/uinput mouse & YouTube/Netflix remap daemon

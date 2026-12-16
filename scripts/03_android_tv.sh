@@ -97,11 +97,18 @@ while true; do
         echo -n goodix_ts.0 > /sys/bus/platform/drivers/goodix_ts/unbind 2>/dev/null
     fi
 
-    # Explicitly ensure any connected external displays are enabled
+    # Explicitly ensure any connected external displays are enabled and synced to 4K mirroring
     ext_ids=$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)
     for id in $ext_ids; do
         if [ -n "$id" ]; then
             cmd display enable-display "$id" >/dev/null 2>&1
+            # Self-heal boot race where DisplayManager stays on stale 1920x1080 (0 HWC layers / black screen)
+            if cmd display get-displays --type external 2>/dev/null | grep -q "real 1920 x 1080" && \
+               dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "activeMode=.*resolution=3840x2160"; then
+                cmd display disable-display "$id" >/dev/null 2>&1
+                sleep 0.5
+                cmd display enable-display "$id" >/dev/null 2>&1
+            fi
         fi
     done
 

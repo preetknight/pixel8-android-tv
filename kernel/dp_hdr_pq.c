@@ -1,10 +1,64 @@
 typedef unsigned char u8;
+typedef signed char s8;
+typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long u64;
 
 extern int _printk(const char *fmt, ...);
 extern void *ioremap_prot(u64 phys_addr, u64 size, u64 prot);
 extern void iounmap(void *io_addr);
+extern const int param_ops_uint;
+
+struct this_module_stub {
+    u8 pad0[0x18];
+    char name[56];
+    u8 pad1[0x170 - 0x18 - 56];
+    int (*init)(void);
+    u8 pad2[0x3d8 - 0x170 - 8];
+    void (*exit)(void);
+    u8 pad3[0x440 - 0x3d8 - 8];
+};
+extern struct this_module_stub __this_module;
+
+/* Dynamic CTA-861.3 26-byte DRM words (overridable via insmod dp_hdr_pq.ko w1=... w6=...) */
+static u32 w1 = 0x86c433c2U; /* Gx=0.265, Gy=0.690 (DCI-P3 default) */
+static u32 w2 = 0x0bb81d4cU; /* Bx=0.150, By=0.060 */
+static u32 w3 = 0x3e8084d0U; /* Rx=0.680, Ry=0.320 */
+static u32 w4 = 0x40423d13U; /* Wx=0.3127, Wy=0.3290 (D65) */
+static u32 w5 = 0x003203e8U; /* MaxLum=1000 nits, MinLum=0.005 nits */
+static u32 w6 = 0x019003e8U; /* MaxCLL=1000 nits, MaxFALL=400 nits */
+
+struct kernel_param_stub {
+    const char *name;
+    struct this_module_stub *mod;
+    const void *ops;
+    u16 perm;
+    s8 level;
+    u8 flags;
+    u32 pad;
+    void *arg;
+};
+
+#define DEFINE_U32_PARAM(pname, var) \
+    static const char __param_str_##pname[] = #pname; \
+    __attribute__((section("__param"), used, aligned(8))) \
+    static const struct kernel_param_stub __param_##pname = { \
+        .name = __param_str_##pname, \
+        .mod = &__this_module, \
+        .ops = &param_ops_uint, \
+        .perm = 0, \
+        .level = -1, \
+        .flags = 0, \
+        .pad = 0, \
+        .arg = &(var), \
+    }
+
+DEFINE_U32_PARAM(w1, w1);
+DEFINE_U32_PARAM(w2, w2);
+DEFINE_U32_PARAM(w3, w3);
+DEFINE_U32_PARAM(w4, w4);
+DEFINE_U32_PARAM(w5, w5);
+DEFINE_U32_PARAM(w6, w6);
 
 static inline u32 readl_raw(const volatile void *addr) {
     u32 val;
@@ -28,31 +82,42 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
-    // 1. Set AVI InfoFrame to BT.2020 + RGB Full Range (C=3 -> 0xc0 in PB2, EC=6 + Q=2 -> 0x68 in PB3), preserving PB1 & VIC (PB4)
+    // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
+    u32 pkt = readl_raw(base + 0xc10);
+    writel_raw((pkt & ~0xffU) | 0x83U, base + 0xc10);
+    writel_raw(0x676f6f47U, base + 0xc60);
+    writel_raw(0x0000656cU, base + 0xc64);
+    writel_raw(0x676f6f47U, base + 0xc68);
+    writel_raw(0x5020656cU, base + 0xc6c);
+    writel_raw(0x6c657869U, base + 0xc70);
+    writel_raw(0x00565420U, base + 0xc74);
+    writel_raw(0x00000001U, base + 0xc78);
+
+    // 2. Set AVI InfoFrame to BT.2020 + RGB Full Range (Y=0, C=3 -> 0xc0 in PB2, EC=6 + Q=2 -> 0x68 in PB3), preserving PB1 & VIC (PB4)
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ff0000U) | 0x00680000U;
-    avi0 = (avi0 & ~0x0000c000U) | 0x0000c000U;
+    avi0 = (avi0 & ~0x00ffc060U) | 0x0068c000U;
     writel_raw(avi0, base + 0xc40);
 
-    // 2. Set Generic/SPD InfoFrame type to 0x87 (CEA-861 DRM / HDR10)
-    u32 pkt = readl_raw(base + 0xc10);
-    writel_raw((pkt & ~0xffU) | 0x87U, base + 0xc10);
+    // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot (0x5D84): HB=00,87,1D,4C + RS(4,2) parity 00,2D,A6,6E
+    writel_raw(0x4c1d8700U, base + 0xd84);
+    writel_raw(0x6ea62d00U, base + 0xd88);
 
-    // 3. EOTF=2 (SMPTE ST 2084 PQ), Static Metadata Type 1, DCI-P3 primaries, 1000/0.005 nits, MaxCLL=1000, MaxFALL=400
-    writel_raw(0x33c20002U, base + 0xc60);
-    writel_raw(0x1d4c86c4U, base + 0xc64);
-    writel_raw(0x84d00bb8U, base + 0xc68);
-    writel_raw(0x3d133e80U, base + 0xc6c);
-    writel_raw(0x03e84042U, base + 0xc70);
-    writel_raw(0x03e80032U, base + 0xc74);
-    writel_raw(0x00000190U, base + 0xc78);
+    // 4. Full 26-byte CTA-861.3 DRM (Ver=1, Len=26, EOTF=2 PQ, Type 1, dynamic/default mastering + MaxCLL/MaxFALL)
+    writel_raw(0x00021a01U, base + 0xd8c);
+    writel_raw(w1, base + 0xd90);
+    writel_raw(w2, base + 0xd94);
+    writel_raw(w3, base + 0xd98);
+    writel_raw(w4, base + 0xd9c);
+    writel_raw(w5, base + 0xda0);
+    writel_raw(w6, base + 0xda4);
+    writel_raw(0x00000000U, base + 0xda8);
 
-    writel_raw(readl_raw(base + 0xc04) | 0x5U, base + 0xc04);
-    writel_raw(readl_raw(base + 0xc08) | 0x5U, base + 0xc08);
+    writel_raw(readl_raw(base + 0xc04) | 0x45U, base + 0xc04);
+    writel_raw((readl_raw(base + 0xc08) & ~0x10U) | 0x45U, base + 0xc08);
 
-    _printk("dp_hdr_pq: sent HDR10 PQ DRM(0x87, EOTF=2) + BT.2020 AVI! 5400=%08x 5c10=%08x avi0=%08x\n",
-            readl_raw(base + 0x400),
-            readl_raw(base + 0xc10),
+    _printk("dp_hdr_pq: 26B PQ via 0x5d84 maxL=%u minL=%u cll=%u fall=%u avi=%08x\n",
+            w5 & 0xffffU, (w5 >> 16) & 0xffffU,
+            w6 & 0xffffU, (w6 >> 16) & 0xffffU,
             readl_raw(base + 0xc40));
 
     iounmap((void *)base);
@@ -84,16 +149,7 @@ static const struct modversion_info versions[] = {
     { 0x92997ed8UL, "_printk" },
     { 0x40863ba1UL, "ioremap_prot" },
     { 0xedc03953UL, "iounmap" },
-};
-
-struct this_module_stub {
-    u8 pad0[0x18];
-    char name[56];
-    u8 pad1[0x170 - 0x18 - 56];
-    int (*init)(void);
-    u8 pad2[0x3d8 - 0x170 - 8];
-    void (*exit)(void);
-    u8 pad3[0x440 - 0x3d8 - 8];
+    { 0x7d68eebbUL, "param_ops_uint" },
 };
 
 __attribute__((section(".gnu.linkonce.this_module"), used, aligned(64)))

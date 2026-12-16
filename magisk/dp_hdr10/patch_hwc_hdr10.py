@@ -244,6 +244,11 @@ def main() -> None:
     )
     data[0x10BEF0 : 0x10BEF0 + len(c7)] = c7
 
+    # 7. ExynosLayer::setLayerPerFrameMetadata (0xcb40c): always emit HWC2 per-frame HDR10 metadata log
+    # (SMPTE 2086 mastering primaries/luminance + CTA-861.3 MaxCLL/MaxFALL; cached by SurfaceFlinger so only fires on change)
+    assert struct.unpack_from("<I", data, 0xCB40C)[0] == 0x36500128, "Unexpected instruction at 0xcb40c"
+    data[0xCB40C:0xCB410] = (0xD503201F).to_bytes(4, "little")  # nop
+
     with open(dst_path, "wb") as f:
         f.write(data)
     print(f"Successfully wrote {dst_path}")
