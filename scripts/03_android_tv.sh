@@ -42,12 +42,19 @@ if ! ps -A | grep -v grep | grep -qi "hide_statusbar"; then
     nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
 fi
 
+# 8b. Launch native kernel virtual mouse toggle daemon (Star button / double-Mute)
+if ! pidof tv_mouse >/dev/null 2>&1; then
+    nohup /data/adb/kiosk/tv_mouse >/dev/null 2>&1 </dev/null &
+fi
+
 # 9. Force Screen Mirroring globally & prevent desktop mode prompt
 settings put secure mirror_built_in_display 1
 settings put global force_desktop_mode_on_external_displays 0
 device_config override lse_desktop_experience com.android.server.display.feature.flags.enable_display_content_mode_management false 2>/dev/null
 device_config override lse_desktop_experience com.android.window.flags.enable_projected_display_desktop_mode false 2>/dev/null
 device_config override systemui com.android.systemui.enable_compose_external_display_dialog false 2>/dev/null
+device_config override lse_desktop_experience com.android.window.flags.enable_app_restart_after_update false 2>/dev/null
+pm disable com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdateActivity >/dev/null 2>&1
 
 svc power stayon true
 settings put system screen_off_timeout 2147483647
@@ -82,7 +89,7 @@ while true; do
     fi
 
     # Explicitly ensure any connected external displays are enabled
-    ext_ids=$(cmd display get-displays --type external -i 2>/dev/null)
+    ext_ids=$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)
     for id in $ext_ids; do
         if [ -n "$id" ]; then
             cmd display enable-display "$id" >/dev/null 2>&1

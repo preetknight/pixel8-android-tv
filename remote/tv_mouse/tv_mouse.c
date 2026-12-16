@@ -1,0 +1,567 @@
+/*
+ * tv_mouse.c - Ultra-lightweight freestanding Linux AArch64 Virtual Mouse Daemon
+ * for Rooted Pixel 8 Android TV Box + Google TV Streamer Remote (Vendor 18d1:9451)
+ *
+ * Uses direct kernel /dev/input/eventX + /dev/uinput (zero overlays, zero Accessibility,
+ * zero tapjacking blocks — works on Settings, Compose All Apps, APK Install popups, everything!)
+ *
+ * Controls:
+ *   Star (★) button (keycode 423 / MSC 0x000c0186) : Toggle Mouse Mode ON / OFF
+ *   Double-press Mute (keycode 113, <450ms)        : Backup Toggle ON / OFF
+ *   While Mouse Mode is ON:
+ *     D-Pad Up/Down/Left/Right : Smooth 60fps cursor movement with acceleration
+ *     OK / Center (353)        : Left Mouse Click (hold OK + D-Pad to drag/scroll!)
+ *     Back (158)               : Right Mouse Click (Android Back)
+ *     YouTube (MSC 0x000c0077) : Scroll Wheel Up
+ *     Netflix (MSC 0x000c0078) : Scroll Wheel Down
+ *     Home (172)               : Auto-exit Mouse Mode & return Home
+ */
+
+typedef unsigned char      u8;
+typedef unsigned short     u16;
+typedef unsigned int       u32;
+typedef unsigned long      u64;
+typedef signed short       s16;
+typedef signed int         s32;
+typedef signed long        s64;
+
+/* Linux AArch64 syscall numbers */
+#define SYS_ioctl           29
+#define SYS_openat          56
+#define SYS_close           57
+#define SYS_read            63
+#define SYS_write           64
+#define SYS_ppoll           73
+#define SYS_exit            93
+#define SYS_nanosleep       101
+#define SYS_clock_gettime   113
+#define SYS_clone           220
+#define SYS_execve          221
+#define SYS_wait4           260
+
+#define SIGCHLD             17
+
+#define AT_FDCWD            (-100)
+#define O_RDONLY            0
+#define O_WRONLY            1
+#define O_RDWR              2
+#define O_NONBLOCK          04000
+#define O_CLOEXEC           02000000
+
+#define POLLIN              0x0001
+#define POLLERR             0x0008
+#define POLLHUP             0x0010
+#define POLLNVAL            0x0020
+#define CLOCK_MONOTONIC     1
+
+/* Linux input constants */
+#define EV_SYN              0x00
+#define EV_KEY              0x01
+#define EV_REL              0x02
+#define EV_MSC              0x04
+
+#define SYN_REPORT          0
+#define MSC_SCAN            4
+
+#define REL_X               0x00
+#define REL_Y               0x01
+#define REL_WHEEL           0x08
+
+#define KEY_UP              103
+#define KEY_LEFT            105
+#define KEY_RIGHT           106
+#define KEY_DOWN            108
+#define KEY_MUTE            113
+#define KEY_BACK            158
+#define KEY_HOMEPAGE        172
+#define KEY_UNKNOWN         240
+#define BTN_LEFT            0x110
+#define BTN_RIGHT           0x111
+#define KEY_SELECT          353
+#define KEY_STAR_MACRO1     423   /* 0x1a7: Google TV Streamer Remote Star (★) button */
+
+#define MSC_STAR            0x000c0186
+#define MSC_YOUTUBE         0x000c0077
+#define MSC_NETFLIX         0x000c0078
+
+/* ioctl numbers for evdev & uinput (aarch64) */
+#define EVIOCGNAME_128      0x80804506UL /* _IOC(_IOC_READ, 'E', 0x06, 128) */
+#define EVIOCGRAB           0x40044590UL /* _IOW('E', 0x90, int) */
+
+#define UI_DEV_CREATE       0x00005501UL
+#define UI_DEV_DESTROY      0x00005502UL
+#define UI_DEV_SETUP        0x405c5503UL /* _IOW('U', 3, struct uinput_setup) (92 bytes) */
+#define UI_SET_EVBIT        0x40045564UL
+#define UI_SET_KEYBIT       0x40045565UL
+#define UI_SET_RELBIT       0x40045566UL
+
+#define BUS_VIRTUAL         0x06
+
+struct timespec {
+    s64 tv_sec;
+    s64 tv_nsec;
+};
+
+struct pollfd {
+    s32 fd;
+    s16 events;
+    s16 revents;
+};
+
+struct input_event {
+    s64 tv_sec;
+    s64 tv_usec;
+    u16 type;
+    u16 code;
+    s32 value;
+};
+
+struct input_id {
+    u16 bustype;
+    u16 vendor;
+    u16 product;
+    u16 version;
+};
+
+struct uinput_setup {
+    struct input_id id;
+    char name[80];
+    u32 ff_effects_max;
+};
+
+/* Direct AArch64 syscalls */
+static inline s64 sys1(u64 n, u64 a0) {
+    register u64 x8 __asm__("x8") = n;
+    register u64 x0 __asm__("x0") = a0;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory", "cc");
+    return (s64)x0;
+}
+
+static inline s64 sys2(u64 n, u64 a0, u64 a1) {
+    register u64 x8 __asm__("x8") = n;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory", "cc");
+    return (s64)x0;
+}
+
+static inline s64 sys3(u64 n, u64 a0, u64 a1, u64 a2) {
+    register u64 x8 __asm__("x8") = n;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory", "cc");
+    return (s64)x0;
+}
+
+static inline s64 sys4(u64 n, u64 a0, u64 a1, u64 a2, u64 a3) {
+    register u64 x8 __asm__("x8") = n;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    register u64 x3 __asm__("x3") = a3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
+    return (s64)x0;
+}
+
+static inline s64 sys5(u64 n, u64 a0, u64 a1, u64 a2, u64 a3, u64 a4) {
+    register u64 x8 __asm__("x8") = n;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    register u64 x3 __asm__("x3") = a3;
+    register u64 x4 __asm__("x4") = a4;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory", "cc");
+    return (s64)x0;
+}
+
+static void zero_mem(void *p, u64 n) {
+    volatile u8 *b = (volatile u8 *)p;
+    for (u64 i = 0; i < n; i++) b[i] = 0;
+}
+
+static void copy_str(char *dst, const char *src, u64 maxn) {
+    u64 i = 0;
+    for (; i + 1 < maxn && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+}
+
+static int str_contains(const char *hay, const char *needle) {
+    for (int i = 0; hay[i]; i++) {
+        int j = 0;
+        while (needle[j] && hay[i + j] == needle[j]) j++;
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+static s64 now_ms(void) {
+    struct timespec ts;
+    sys2(SYS_clock_gettime, CLOCK_MONOTONIC, (u64)&ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static void sleep_ms(s64 ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000LL;
+    sys2(SYS_nanosleep, (u64)&ts, 0);
+}
+
+static void emit_ev(int ufd, u16 type, u16 code, s32 value) {
+    struct input_event ev;
+    ev.tv_sec = 0;
+    ev.tv_usec = 0;
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    sys3(SYS_write, (u64)ufd, (u64)&ev, sizeof(ev));
+}
+
+static void emit_syn(int ufd) {
+    emit_ev(ufd, EV_SYN, SYN_REPORT, 0);
+}
+
+static int create_uinput_mouse(void) {
+    const char path[] = "/dev/uinput";
+    int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_WRONLY | O_NONBLOCK | O_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    sys3(SYS_ioctl, (u64)fd, UI_SET_EVBIT, EV_KEY);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, BTN_LEFT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, BTN_RIGHT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_HOMEPAGE);
+
+    sys3(SYS_ioctl, (u64)fd, UI_SET_EVBIT, EV_REL);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_RELBIT, REL_X);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_RELBIT, REL_Y);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_RELBIT, REL_WHEEL);
+
+    struct uinput_setup usetup;
+    zero_mem(&usetup, sizeof(usetup));
+    usetup.id.bustype = BUS_VIRTUAL;
+    usetup.id.vendor  = 0x18d1;
+    usetup.id.product = 0x9999;
+    usetup.id.version = 1;
+    const char mname[] = "TV Virtual Mouse";
+    copy_str(usetup.name, mname, sizeof(usetup.name));
+
+    if (sys3(SYS_ioctl, (u64)fd, UI_DEV_SETUP, (u64)&usetup) < 0) {
+        sys1(SYS_close, (u64)fd);
+        return -1;
+    }
+    if (sys2(SYS_ioctl, (u64)fd, UI_DEV_CREATE) < 0) {
+        sys1(SYS_close, (u64)fd);
+        return -1;
+    }
+    /* Wait briefly for Android InputReader to register the pointer device, then nudge 1px so cursor appears immediately */
+    sleep_ms(120);
+    emit_ev(fd, EV_REL, REL_X, 1);
+    emit_syn(fd);
+    emit_ev(fd, EV_REL, REL_X, -1);
+    emit_syn(fd);
+    return fd;
+}
+
+static void destroy_uinput_mouse(int *ufd) {
+    if (*ufd >= 0) {
+        sys2(SYS_ioctl, (u64)(*ufd), UI_DEV_DESTROY);
+        sys1(SYS_close, (u64)(*ufd));
+        *ufd = -1;
+    }
+}
+
+static int find_remote_evdev(void) {
+    char path[32];
+    char name[128];
+    const char prefix[] = "/dev/input/event";
+    const char match1[] = "Google TV Remote";
+    const char match2[] = "Remote";
+
+    for (int pass = 0; pass < 2; pass++) {
+        const char *target = (pass == 0) ? match1 : match2;
+        for (int i = 0; i < 20; i++) {
+            int k = 0;
+            while (prefix[k]) { path[k] = prefix[k]; k++; }
+            if (i >= 10) path[k++] = (char)('0' + (i / 10));
+            path[k++] = (char)('0' + (i % 10));
+            path[k] = 0;
+
+            int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_RDONLY | O_CLOEXEC, 0);
+            if (fd < 0) continue;
+            zero_mem(name, sizeof(name));
+            if (sys3(SYS_ioctl, (u64)fd, EVIOCGNAME_128, (u64)name) >= 0) {
+                if (str_contains(name, target)) {
+                    return fd;
+                }
+            }
+            sys1(SYS_close, (u64)fd);
+        }
+    }
+    return -1;
+}
+
+static void enter_mouse_mode(int rfd, int *ufd, int *mouse_on) {
+    if (*mouse_on) return;
+    int fd = create_uinput_mouse();
+    if (fd < 0) return;
+    sys3(SYS_ioctl, (u64)rfd, EVIOCGRAB, 1);
+    *ufd = fd;
+    *mouse_on = 1;
+}
+
+static void exit_mouse_mode(int rfd, int *ufd, int *mouse_on, int send_home) {
+    if (!*mouse_on) return;
+    if (send_home && *ufd >= 0) {
+        emit_ev(*ufd, EV_KEY, KEY_HOMEPAGE, 1);
+        emit_syn(*ufd);
+        emit_ev(*ufd, EV_KEY, KEY_HOMEPAGE, 0);
+        emit_syn(*ufd);
+        sleep_ms(30);
+    }
+    sys3(SYS_ioctl, (u64)rfd, EVIOCGRAB, 0);
+    destroy_uinput_mouse(ufd);
+    *mouse_on = 0;
+}
+
+static void launch_app(const char *component) {
+    /* Double-fork so grandchild is reaped by init (zero zombies, zero blocking) */
+    s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        s64 pid2 = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (pid2 == 0) {
+            const char *argv[12];
+            argv[0]  = "/system/bin/cmd";
+            argv[1]  = "activity";
+            argv[2]  = "start-activity";
+            argv[3]  = "-a";
+            argv[4]  = "android.intent.action.MAIN";
+            argv[5]  = "-c";
+            argv[6]  = "android.intent.category.LEANBACK_LAUNCHER";
+            argv[7]  = "-f";
+            argv[8]  = "0x10200000";
+            argv[9]  = "-n";
+            argv[10] = component;
+            argv[11] = 0;
+            const char *envp[1];
+            envp[0] = 0;
+            sys3(SYS_execve, (u64)argv[0], (u64)argv, (u64)envp);
+            sys1(SYS_exit, 127);
+        }
+        sys1(SYS_exit, 0);
+    }
+    sys4(SYS_wait4, (u64)pid, 0, 0, 0);
+}
+
+/* Entry point (_start) — no libc required */
+__attribute__((noreturn, section(".text.entry")))
+void _start(void) {
+    for (;;) {
+        int rfd = find_remote_evdev();
+        if (rfd < 0) {
+            sleep_ms(2000);
+            continue;
+        }
+
+        int ufd = -1;
+        int mouse_on = 0;
+
+        int dir_up = 0, dir_down = 0, dir_left = 0, dir_right = 0;
+        int scroll_up = 0, scroll_down = 0;
+        s64 hold_start_ms = 0;
+        s64 last_tick_ms = 0;
+        s64 last_scroll_ms = 0;
+        s64 last_mute_ms = 0;
+        s64 last_launch_ms = 0;
+        u32 last_msc = 0;
+
+        for (;;) {
+            struct pollfd pfd;
+            pfd.fd = rfd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+
+            int moving = mouse_on && (dir_up || dir_down || dir_left || dir_right || scroll_up || scroll_down);
+            struct timespec ts;
+            struct timespec *pts = 0;
+            if (moving) {
+                ts.tv_sec = 0;
+                ts.tv_nsec = 16000000LL; /* 16ms = ~60fps smooth motion */
+                pts = &ts;
+            }
+
+            s64 pr = sys5(SYS_ppoll, (u64)&pfd, 1, (u64)pts, 0, 8);
+            if (pr < 0) {
+                /* Interrupted or error */
+                sleep_ms(50);
+                continue;
+            }
+            if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                /* Remote disconnected / slept — break out so we close fd and wait cleanly */
+                break;
+            }
+
+            if (pr > 0 && (pfd.revents & POLLIN)) {
+                struct input_event ev;
+                s64 n = sys3(SYS_read, (u64)rfd, (u64)&ev, sizeof(ev));
+                if (n != (s64)sizeof(ev)) {
+                    /* Remote disconnected / went to sleep */
+                    break;
+                }
+
+                if (ev.type == EV_MSC && ev.code == MSC_SCAN) {
+                    last_msc = (u32)ev.value;
+                    continue;
+                }
+
+                if (ev.type == EV_KEY) {
+                    /* Primary Toggle: Star (★) button (keycode 423 or MSC 0x000c0186) */
+                    if ((ev.code == KEY_STAR_MACRO1 || last_msc == MSC_STAR) && ev.value == 1) {
+                        last_msc = 0;
+                        if (mouse_on) {
+                            dir_up = dir_down = dir_left = dir_right = 0;
+                            scroll_up = scroll_down = 0;
+                            exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
+                        } else {
+                            enter_mouse_mode(rfd, &ufd, &mouse_on);
+                        }
+                        continue;
+                    }
+
+                    /* Backup Toggle: Double-press Mute within 450ms */
+                    if (ev.code == KEY_MUTE && ev.value == 1) {
+                        s64 t = now_ms();
+                        if (t - last_mute_ms > 50 && t - last_mute_ms < 450) {
+                            last_mute_ms = 0;
+                            if (mouse_on) {
+                                dir_up = dir_down = dir_left = dir_right = 0;
+                                scroll_up = scroll_down = 0;
+                                exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
+                            } else {
+                                enter_mouse_mode(rfd, &ufd, &mouse_on);
+                            }
+                            continue;
+                        }
+                        last_mute_ms = t;
+                    }
+
+                    if (!mouse_on) {
+                        /* Normal Mode shortcuts: YouTube -> TizenTube, Netflix -> Nuvio */
+                        if (ev.code == KEY_UNKNOWN && ev.value == 1) {
+                            s64 t = now_ms();
+                            if (t - last_launch_ms >= 600) {
+                                if (last_msc == MSC_YOUTUBE) {
+                                    last_launch_ms = t;
+                                    launch_app("io.gh.reisxd.tizentube.cobalt/dev.cobalt.app.MainActivity");
+                                } else if (last_msc == MSC_NETFLIX) {
+                                    last_launch_ms = t;
+                                    launch_app("com.nuvio.tv/.launcher.AppIconDefault");
+                                }
+                            }
+                        }
+                        last_msc = 0;
+                        continue;
+                    }
+
+                    /* Mouse Mode is ACTIVE — handle remote keys */
+                    int pressed = (ev.value != 0) ? 1 : 0;
+
+                    if (ev.code == KEY_UP || ev.code == KEY_DOWN || ev.code == KEY_LEFT || ev.code == KEY_RIGHT) {
+                        int was_moving = (dir_up || dir_down || dir_left || dir_right);
+                        if (ev.code == KEY_UP)    dir_up    = pressed;
+                        if (ev.code == KEY_DOWN)  dir_down  = pressed;
+                        if (ev.code == KEY_LEFT)  dir_left  = pressed;
+                        if (ev.code == KEY_RIGHT) dir_right = pressed;
+
+                        if (ev.value == 1) {
+                            /* Gentle precision nudge on initial tap (Android scales REL units on 4K 640dpi) */
+                            int dx = (dir_right - dir_left) * 3;
+                            int dy = (dir_down - dir_up) * 3;
+                            if (dx != 0) emit_ev(ufd, EV_REL, REL_X, dx);
+                            if (dy != 0) emit_ev(ufd, EV_REL, REL_Y, dy);
+                            if (dx != 0 || dy != 0) emit_syn(ufd);
+                            s64 t = now_ms();
+                            if (!was_moving) hold_start_ms = t;
+                            last_tick_ms = t + 110; /* short pause after tap before continuous glide starts */
+                        }
+                    } else if (ev.code == KEY_SELECT) {
+                        /* OK button = Left Click (supports hold+drag!) */
+                        if (ev.value == 1 || ev.value == 0) {
+                            emit_ev(ufd, EV_KEY, BTN_LEFT, ev.value);
+                            emit_syn(ufd);
+                        }
+                    } else if (ev.code == KEY_BACK) {
+                        /* Back button = Right Click (Android Back) */
+                        if (ev.value == 1 || ev.value == 0) {
+                            emit_ev(ufd, EV_KEY, BTN_RIGHT, ev.value);
+                            emit_syn(ufd);
+                        }
+                    } else if (ev.code == KEY_HOMEPAGE && ev.value == 1) {
+                        /* Home button = Auto-exit Mouse Mode & go Home */
+                        dir_up = dir_down = dir_left = dir_right = 0;
+                        scroll_up = scroll_down = 0;
+                        exit_mouse_mode(rfd, &ufd, &mouse_on, 1);
+                    } else if (ev.code == KEY_UNKNOWN) {
+                        /* YouTube = Scroll Up, Netflix = Scroll Down (only while Mouse Mode ON) */
+                        if (ev.value == 0) {
+                            scroll_up = 0;
+                            scroll_down = 0;
+                        } else if (last_msc == MSC_YOUTUBE) {
+                            scroll_up = 1;
+                            if (ev.value == 1) {
+                                emit_ev(ufd, EV_REL, REL_WHEEL, 3);
+                                emit_syn(ufd);
+                                last_scroll_ms = now_ms();
+                            }
+                        } else if (last_msc == MSC_NETFLIX) {
+                            scroll_down = 1;
+                            if (ev.value == 1) {
+                                emit_ev(ufd, EV_REL, REL_WHEEL, -3);
+                                emit_syn(ufd);
+                                last_scroll_ms = now_ms();
+                            }
+                        }
+                    }
+                    last_msc = 0;
+                }
+            }
+
+            /* Continuous smooth 60fps cursor movement & wheel scroll while held */
+            if (mouse_on) {
+                s64 t = now_ms();
+                if ((dir_up || dir_down || dir_left || dir_right) && (t - last_tick_ms >= 16)) {
+                    s64 held = t - hold_start_ms;
+                    /* Smooth speed curve: 2 units/frame -> ramps gently up to 11 units/frame over 700ms */
+                    int speed = 2;
+                    if (held > 200) {
+                        s64 extra = (held - 200) * 9 / 700;
+                        if (extra > 9) extra = 9;
+                        speed += (int)extra;
+                    }
+                    int dx = (dir_right - dir_left) * speed;
+                    int dy = (dir_down - dir_up) * speed;
+                    if (dx != 0) emit_ev(ufd, EV_REL, REL_X, dx);
+                    if (dy != 0) emit_ev(ufd, EV_REL, REL_Y, dy);
+                    if (dx != 0 || dy != 0) emit_syn(ufd);
+                    last_tick_ms = t;
+                }
+                if ((scroll_up || scroll_down) && (t - last_scroll_ms >= 90)) {
+                    int dw = (scroll_up - scroll_down) * 2;
+                    if (dw != 0) {
+                        emit_ev(ufd, EV_REL, REL_WHEEL, dw);
+                        emit_syn(ufd);
+                    }
+                    last_scroll_ms = t;
+                }
+            }
+        }
+
+        /* Clean up on remote disconnect */
+        if (mouse_on) {
+            exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
+        }
+        sys1(SYS_close, (u64)rfd);
+        sleep_ms(1000);
+    }
+}

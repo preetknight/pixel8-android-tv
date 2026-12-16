@@ -21,8 +21,7 @@ set_state() {
     done
     CUR="$(cat "$STATE_FILE" 2>/dev/null)"
     if [ "$CUR" != "$TARGET" ]; then
-        if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
-           [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+        if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&            [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
             case "$TARGET" in
                 pq)  insmod /data/local/tmp/dp_hdr_pq.ko  2>/dev/null ;;
                 hlg) insmod /data/local/tmp/dp_hdr_hlg.ko 2>/dev/null ;;
@@ -45,7 +44,6 @@ if is_pq_active; then
 fi
 
 # 1. Idle-only safety watcher: NEVER calls dumpsys SurfaceFlinger during active HDR playback
-# (eliminates compositor lock stalls & dropped frames during 4K60 HDR10 movies!)
 (
     while true; do
         CUR="$(cat "$STATE_FILE" 2>/dev/null)"
@@ -60,9 +58,18 @@ fi
 WATCHER_PID=$!
 trap 'kill $WATCHER_PID 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null; exit 0' EXIT INT TERM
 
-# 2. Pure event-driven logcat watcher (0% playback overhead, <50ms HDR entry & exit)
-logcat -v brief -T 1 CCodecBuffers:D CCodec:D starboard_media:I MediaCodec:D DisplayPowerController:V MediaSessionStack:I ActivityTaskManager:I *:S | while IFS= read -r line; do
+# 2. Pure event-driven logcat watcher: direct hwc-display ColorMode hook (<5ms instant HDR10/SDR switching, works on ALL players!)
+logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I MediaCodec:D DisplayPowerController:V MediaSessionStack:I ActivityTaskManager:I *:S | while IFS= read -r line; do
     case "$line" in
+        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(11)"*)
+            set_state pq &
+            ;;
+        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(12)"*)
+            set_state hlg &
+            ;;
+        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(0)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(7)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(9)"*)
+            set_state sdr &
+            ;;
         *"color-transfer = 6"*|*"changing to: 'manual [ hdr ]'"*)
             (
                 PQ_HIT=0

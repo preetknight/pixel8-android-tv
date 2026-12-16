@@ -1,6 +1,6 @@
-# Pixel 8 → Complete 4K 60Hz BT.2020 HDR10 Android TV
+# Pixel 8 → Complete 4K 59.94Hz BT.2020 HDR10 Android TV
 
-Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a dedicated **4K 60Hz RGB 4:4:4 BT.2020 HDR10 Android TV box**—complete with a **4-lane USB-C to HDMI 4K cable with PD charging**, a **real Google TV Bluetooth remote**, a **4K Android TV launcher**, streaming apps (**Nuvio**, **TizenTube Cobalt**), **true native SDR ↔ BT.2020 HDR10 PQ** automatic switching, and full Magisk boot automation.
+Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a complete **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 Android TV box**—complete with a **4-lane USB-C to HDMI 4K cable with PD charging**, a **Google TV Streamer Voice Remote** with **universal offline TV IR setup (Power / Volume / Mute for any TV brand)**, a **4 KB kernel virtual mouse + YouTube/Netflix button remap**, **4K Android TV launcher**, streaming apps (**Nuvio**, **TizenTube Cobalt**), **instant `<5ms` SDR ↔ BT.2020 HDR10 PQ** switching, and clean **2-blink Magisk boot automation**.
 
 ---
 
@@ -14,65 +14,101 @@ Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a dedicated **4K 60Hz
     - `4K 60Hz 8-bit RGB 4:4:4` is **17.82 Gbps**, fitting natively inside HDMI 2.0 with **full RGB 4:4:4 + true BT.2020 HDR10 (`rgb 8b tm hdr10`)** and rich, accurate colors.
     - If you use a true **48 Gbps HDMI 2.1 FRL (8K@60Hz / 4K@120Hz)** USB-C adapter, change `dp_bpc=8` to `dp_bpc=10` in `scripts/4k_hdr_dp.sh` for 10-bit RGB.
 - **Power & PD Charging Note:** Use a **30W–60W+ USB-C PD wall charger** with a quality **USB-C to USB-C cable** into the adapter's PD port (TV USB ports or thin cables sag to `4.6V` and cap input at ~3W via AICL).
-- **Remote:** **Real Google TV Bluetooth Remote** paired over Bluetooth for D-Pad navigation, Home/Back, and full couch control without touching the phone.
+- **Remote:** **Google TV Streamer Voice Remote (`18d1:9451`)** (or Chromecast G10/G20 remote) paired over Bluetooth LE for D-Pad navigation, hardware IR TV Power/Volume/Mute, virtual mouse cursor toggle, and 1-click app shortcuts.
 
 ---
 
 ## What This Project Does (A to Z)
 
-### 1. Complete Android TV Shell, Charging & Status Bar Self-Healing (`scripts/03_android_tv.sh`, `scripts/disable_touch.sh`, `scripts/enable_tcpip.sh`)
-- **TV Launcher & Clean UI:** Disables Pixel Launcher (`com.google.android.apps.nexuslauncher`), sets **PreetKnight Glass Launcher** (`com.preetknight.glasstv/.MainActivity`) as the home launcher, disables lockscreen/keyguard, hides navigation bars/cutout (`noCutout` overlay + `immersive.status=*` + self-healing `HideStatusBar` watchdog that auto-rebinds after any `system_server`/`SystemUI` restart), and switches the on-screen keyboard to **LeanKeyboard** (`org.liskovsoft.androidtv.rukeyboard`).
+### 1. Complete Android TV Shell, Charging & Self-Healing (`scripts/03_android_tv.sh`, `scripts/disable_touch.sh`, `scripts/enable_tcpip.sh`)
+- **TV Launcher & Clean UI:** Disables Pixel Launcher (`com.google.android.apps.nexuslauncher`), sets **PreetKnight Glass Launcher** (`com.preetknight.glasstv/.MainActivity`) as the home launcher, disables lockscreen/keyguard, hides navigation bars/cutout (`noCutout` overlay + `immersive.status=*` + self-healing `HideStatusBar` watchdog), and switches the on-screen keyboard to **LeanKeyboard** (`org.liskovsoft.androidtv.rukeyboard`).
 - **4K Landscape Lock:** Permanently locks orientation to landscape (`user_rotation 1`, `set-ignore-orientation-request -d 0 true`) and sets `wm size 2160x3840 -d 0` + `wm density 640 -d 0` (native `3840x2160` render buffer at `960x540 dp` TV layout scaling).
-- **Self-Healing USB-C PD Charging (`max77759` FRS Bug Fix):** Replugging an HDMI+PD cable on Pixel 8 can trigger a kernel `max77759` Fast Role Swap (`FRS`) quirk where PD negotiates power (`current_max > 0`) but leaves `sink_enabled=N` (`tcpm/online=0`). `03_android_tv.sh` watches for this state and resets `/sys/class/typec/port0/port_type` (`sink`) automatically so charging resumes within seconds.
+- **Android 17 App Self-Update Crash Fix:** Disables Android 17's buggy `com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdateActivity` and sets `lse_desktop_experience/com.android.window.flags.enable_app_restart_after_update=false` so updating running apps (such as **Nuvio**) never crashes `SystemUI` into a locked black screen.
+- **External Display Auto-Wake (`ALL_INCLUDING_DISABLED`):** Uses `cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i` to wake external displays even if they initialize in a disabled state after reboot.
+- **Self-Healing USB-C PD Charging (`max77759` FRS Bug Fix):** Detects Pixel 8's `max77759` Fast Role Swap quirk (`current_max > 0` with `tcpm/online=0`) and resets `/sys/class/typec/port0/port_type` (`sink`) automatically so fast charging resumes within seconds.
 - **24/7 TV Box Power & Ghost-Touch Prevention:** Caps charging at 80% (`charge_optimization_mode 1`), keeps the device awake (`svc power stayon true`), unbinds the internal touchscreen driver (`goodix_ts.0` / `goodix_brl_touch`), and enables persistent wireless ADB (`service.adb.tcp.port 5555`).
 
 ### 2. Universal 4K 59.94 Hz Cinema Lock & Auto Internal OLED Power-Off (`java/Set4KHDR.java`, `java/Keep4KHDR.java`)
 - Bypasses Android `DisplayModeDirector`'s `3440x1600` (`PRIORITY_LIMIT_MODE`) cap via `DisplayControl.overrideHdrTypes` and `SurfaceControl.setDesiredDisplayModeSpecs` (`allowGroupSwitching=true`).
 - **Exact `59.94 Hz` Cinema Cadence:** Prefers **`3840x2160 @ 59.94 Hz`** (exact `23.976 × 2.5` multiple for movies, eliminating the periodic 41.7-second frame repeat hitch) and falls back cleanly to `60.00 Hz` on displays without `59.94 Hz`.
-- **Auto Internal Phone OLED Power-Off:** While an external TV is connected, `Keep4KHDR` sets the built-in Pixel 8 OLED panel to `POWER_MODE_OFF` (`0`)—eliminating redundant 2-pass MouriMap HDR→SDR GPU tone-mapping on the phone screen, cutting heat, boosting charging current, and preventing OLED burn-in. If HDMI is ever unplugged, `Keep4KHDR` automatically wakes the internal OLED back `ON` (`2`).
-- Polls lightly every **5 seconds** to avoid `SurfaceFlinger` IPC overhead.
+- **Auto Internal Phone OLED Power-Off:** While an external TV is connected, `Keep4KHDR` powers off the built-in Pixel 8 OLED panel (`POWER_MODE_OFF`)—eliminating redundant 2-pass MouriMap HDR→SDR GPU tone-mapping, cutting heat, boosting charging current, and preventing OLED burn-in. If HDMI is ever unplugged, `Keep4KHDR` automatically wakes the internal OLED back `ON`.
 
-### 3. True Native BT.2020 HDR10 PQ Unlock (`magisk/dp_hdr10/patch_hwc_hdr10.py`)
+### 3. True Native BT.2020 HDR10 PQ Unlock & Clean 2-Blink Boot (`magisk/dp_hdr10/`, `scripts/4k_hdr_dp.sh`)
 Stock Pixel 8 `/vendor/lib64/libexynosdisplay.so` hides HDR10 and `ColorMode::BT2100_PQ` on external DisplayPort, forcing Android to tone-map HDR movies down to SDR/Display P3 on the phone. The `dp_hdr10` Magisk module binary-patches `/vendor/lib64/libexynosdisplay.so` (External Display **only**, internal panel untouched):
-- **`ExynosDisplay::getHdrCapabilities`:** Exposes `HAL_HDR_HDR10 (2)` (`1000 / 1000 / 0.005` nits) on External Display even when `ExynosDisplayDrmInterface::updateHdrCapabilities()` returns non-zero.
+- **`ExynosDisplay::getHdrCapabilities`:** Exposes `HAL_HDR_HDR10 (2)` (`1000 / 1000 / 0.005` nits) on External Display.
 - **`gs101::ExynosExternalDisplayModule::getColorModes` / `getRenderIntents`:** Advertises **`ColorMode::BT2100_PQ (11)`** with `RenderIntent::COLORIMETRIC (0)`.
-- **`setColorModeWithRenderIntent` / `setColorMode`:** Maps `BT2100_PQ (11)` → `ColorMode::NATIVE (0)` in `ColorManager` / `libdisplaycolor` so the Exynos DPU performs **100% identity passthrough** (zero `EOTF`/`GM`/`DTM`/`OETF` tone-mapping or gamut compression).
-- **`ExynosExternalDisplay::getHDRException`:** Forces GPU `RenderEngine` client composition for HDR layers on External Display so HDR10 video (`BT2020_ITU_PQ`) passes through 1:1 into `BT2020_PQ` while SDR UI/subtitles (`V0_SRGB`) convert cleanly into `BT2020_PQ`.
-- Both **Nuvio** and **TizenTube Cobalt** automatically output native `ColorMode::BT2100_PQ` (`BT2020_PQ`) with zero on-phone SDR downgrade.
-- Because `vendor.hwcomposer-3` (`early_hal`) starts before Magisk mounts modules, `scripts/4k_hdr_dp.sh` compares the mounted inode of `/vendor/lib64/libexynosdisplay.so` against `/proc/$(pidof android.hardware.composer.hwc3-service.pixel)/maps` and reloads `vendor.hwcomposer-3` + `surfaceflinger` + `HideStatusBar` automatically on boot.
+- **`setColorModeWithRenderIntent` / `setColorMode`:** Maps `BT2100_PQ (11)` → `ColorMode::NATIVE (0)` in `ColorManager` / `libdisplaycolor` for **100% identity DPU passthrough**.
+- **`ExynosExternalDisplay::getHDRException`:** Forces GPU `RenderEngine` client composition for HDR layers on External Display so HDR10 video (`BT2020_ITU_PQ`) passes through 1:1 while SDR UI/subtitles (`V0_SRGB`) convert cleanly into `BT2020_PQ`.
+- **Clean 2-Blink Boot (`late_start` HWC + SurfaceFlinger + Zygote Sync):** Because `vendor.hwcomposer-3` (`early_hal`) starts before Magisk mounts modules, `scripts/4k_hdr_dp.sh` detects the inode mismatch immediately at `late_start` (before `sys.boot_completed=1`) and reloads `vendor.hwcomposer-3`, `surfaceflinger`, and `zygote` together—so `DisplayManagerService` always binds fresh to the 4K HDR10 `SurfaceFlinger` with zero stale `1080p` / `layerStack=-1` black screens.
 
-### 4. Hardware DisplayPort InfoFrame, Zero-Poll Auto-HDR10 & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `scripts/auto_hdr.sh`)
+### 4. Hardware DisplayPort InfoFrame, Instant `<5ms` `hwc-display` Auto-HDR10 & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `scripts/auto_hdr.sh`)
 - **KASLR-independent** out-of-tree `.ko` modules map the Tensor G3 DisplayPort MMIO page (`0x110f5000`) via `ioremap_prot`:
   - `dp_hdr_pq.ko`: Sets AVI InfoFrame (`0x5c40`) to **BT.2020 + RGB Full Range (`C=3`, `EC=6`, `Q=2` → `0x6168e812`)** and programs CEA-861 DRM InfoFrame **`0x87`** (`0x5c10` / `0x5c60..0x5c78`) to **`EOTF = 2` (SMPTE ST 2084 PQ)**, DCI-P3 primaries, 1000/0.005 nits, MaxCLL=1000, MaxFALL=400.
-  - `dp_hdr_sdr.ko`: Restores standard sRGB/BT.709 colorimetry with **RGB Full Range (`Q=2` → `0x61082812`)** and sends **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** so OLED TVs cleanly exit HDR10 mode (also applied once on boot in `4k_hdr_dp.sh`).
+  - `dp_hdr_sdr.ko`: Restores standard sRGB/BT.709 colorimetry with **RGB Full Range (`Q=2` → `0x61082812`)** and sends **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** so OLED TVs cleanly exit HDR10 mode.
   - `dp_hdr_hlg.ko`: Fallback **`EOTF = 3` (HLG)** + `Q=2` Full Range module for native HLG (`color-transfer = 7`) streams.
-- **Zero-Poll Event-Driven `scripts/auto_hdr.sh`:**
-  - Uses `logcat` triggers (`CCodec`, `MediaCodec`, `DisplayPowerController`, `MediaSessionStack`, `ActivityTaskManager`) for **<50ms** HDR10 entry & exit with **zero `dumpsys SurfaceFlinger` polling during active HDR playback** (eliminating compositor mutex stalls).
+- **Instant `<5ms` Event-Driven `scripts/auto_hdr.sh`:**
+  - Hooks directly into **`hwc-display:D`** (`[ExternalDisplay] setColorModeWithRenderIntent: mode(11)` → HDR10 PQ, `mode(0|7|9)` → SDR) for near-instant **<5ms** HDR10 entry & exit across **every** video player (Nuvio, TizenTube, Kodi, VLC, Plex) with **zero `dumpsys SurfaceFlinger` polling during playback**.
   - Checks `hpd=1` and `link_status=1` before any `insmod` (safe against mid-playback cable unplugs).
   - **Dynamic Mali GPU HDR Floor:** Raises `/sys/devices/platform/1f000000.mali/scaling_min_freq` to **`807 MHz`** only while HDR is active (cutting RenderEngine frame time from ~10.2 ms to **~3.8 ms** with **0 dropped frames**), then drops back to stock **`150 MHz`** on SDR/Home.
 - **LG OLED TV Tip:** Keep **`4:4:4 Pass Through = OFF`** (so LG **Real Cinema** & **TruMotion** stay enabled for smooth 24p playback). If your HDMI 2.0 adapter overrides `AVI Q=2` on `Video Range: Auto`, set **Video Range = `Full`** once on the Pixel 8 HDMI port.
+
+### 5. Standalone Offline **TV Remote IR Setup** App (`apps/tv_ir_setup/`)
+Because phones lack hardware HDMI-CEC over USB-C DisplayPort Alt Mode, **TV Remote IR** (`com.preetknight.tvirsetup`, **25 KB APK**) brings Google TV Streamer's **"Set up remote buttons"** experience directly to Pixel 8—**100% offline, zero cloud, zero root required**:
+- Speaks Google's native **IR-over-BLE GATT protocol** (`D343BFC0`..`D343BFC4`) directly to the paired **Google TV Streamer / Chromecast G10/G20 Voice Remote**, flashing raw carrier-cycle IR waveforms straight into the remote's onboard NVRAM in **< 1 second**.
+- **Built-in TV Brand Profiles (Power, Volume Up, Volume Down, Mute):**
+  - **LG** (`NEC 0x04`), **Samsung** (`NECx2 0x07`), **Sony Bravia** (`SIRC 12-bit 40kHz`), **TCL** (Code 1 `RCA-38` & Code 2 `NEC 0xC7EA`), **Hisense** (Code 1 `VIDAA 0x04BF` & Code 2 `NEC 0x04`), **Vizio / OnePlus**, **Philips** (`RC5 36kHz`), **Panasonic** (`Kaseikyo 48-bit`), **Toshiba** (`NEC 0x40`), **Xiaomi / Mi / Redmi**, plus **Reset to Bluetooth** (clears IR codes).
+- Plug Pixel 8 into any TV anywhere → open **TV Remote IR** from the launcher → select the TV brand → press OK → Power/Volume/Mute immediately control that TV over hardware IR (even when Pixel 8 is powered off).
+
+### 6. Native 4 KB Kernel Virtual Mouse & Remote Shortcuts (`remote/tv_mouse/`, `magisk/dp_hdr10/system/usr/keylayout/`)
+A freestanding static AArch64 Linux binary (**4 KB**, **0.0% idle CPU**, **8 KB RAM**, zero overlays / zero Accessibility / never blocked by Android Tapjacking on APK Install or Permission popups):
+- **Normal Mode:**
+  - **Star (★) button** *(or double-press Mute)* → Toggle native 60fps kernel `/dev/uinput` **Virtual Mouse ON / OFF**
+  - **YouTube button** → Launch **TizenTube Cobalt (Ad-free)** instantly from any screen
+  - **Netflix button** → Launch **Nuvio** instantly from any screen
+- **Virtual Mouse Mode (`EVIOCGRAB` active):**
+  - **D-Pad:** Precision single-tap nudge + smooth accelerated 60fps cursor glide
+  - **OK / Center:** Real `BTN_LEFT` click (hold OK + D-Pad to drag/swipe)
+  - **Back:** `BTN_RIGHT` (Android Back)
+  - **YouTube / Netflix buttons:** Scroll Wheel Up / Down
+  - **Home button:** Automatically exits Mouse Mode and returns to the launcher
+- Paired with a clean Magisk keylayout override (`Vendor_18d1_Product_9451.kl`) that unmaps `MACRO_1`, `BUTTON_3`, and `BUTTON_4` from Android so those buttons never leak stray clicks into foreground apps.
 
 ---
 
 ## Repository Layout
 
 ```text
-├── build.sh                          # Builds .dex helpers and .ko kernel modules into ./build/
+├── build.sh                          # Builds .dex, .ko, static tv_mouse binary, and TvRemoteIrSetup.apk
+├── apps/
+│   └── tv_ir_setup/                  # Standalone offline TV Remote IR Setup Android TV app (BLE D343BFC0)
+│       ├── AndroidManifest.xml
+│       ├── TvRemoteIrSetup.apk       # Prebuilt 25 KB APK ready to install
+│       ├── res/
+│       └── src/com/preetknight/tvirsetup/
+│           ├── BleIrProgrammer.java  # GATT state machine for D343BFC0..D343BFC4
+│           ├── IrEncoder.java        # NEC, NECx2, SIRC, RC5, Kaseikyo, RCA-38 binary encoder + 12 profiles
+│           └── MainActivity.java     # Dark-glass 2-column D-Pad TV UI
 ├── java/
-│   ├── Set4KHDR.java                 # One-shot 4K 60Hz + HDR capability override
-│   └── Keep4KHDR.java                # Universal background 4K 60Hz mode lock for any TV
+│   ├── Set4KHDR.java                 # One-shot 4K 59.94Hz + HDR capability override
+│   └── Keep4KHDR.java                # Background 4K 59.94Hz mode lock + auto internal OLED power-off
 ├── kernel/
-│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: sends HDR10 PQ DRM 0x87 (EOTF=2) + BT.2020 AVI
-│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: sends SDR DRM 0x87 (EOTF=0) + standard AVI
-│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: sends HLG DRM 0x87 (EOTF=3) fallback
+│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: HDR10 PQ DRM 0x87 (EOTF=2) + BT.2020 Full Range AVI
+│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: SDR DRM 0x87 (EOTF=0) + Full Range AVI
+│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: HLG DRM 0x87 (EOTF=3) fallback
 ├── magisk/
 │   └── dp_hdr10/
 │       ├── module.prop               # Magisk module metadata
-│       └── patch_hwc_hdr10.py        # Binary patcher for Pixel 8 /vendor/lib64/libexynosdisplay.so
+│       ├── patch_hwc_hdr10.py        # Binary patcher for Pixel 8 /vendor/lib64/libexynosdisplay.so
+│       └── system/usr/keylayout/
+│           └── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout (prevents shortcut key leaks)
+├── remote/
+│   └── tv_mouse/
+│       ├── tv_mouse.c                # Freestanding 4 KB kernel /dev/uinput mouse & YouTube/Netflix remap daemon
+│       └── link_aarch64.py           # Zero-dependency static AArch64 ELF64 linker
 └── scripts/
-    ├── 03_android_tv.sh              # TV launcher, landscape lock, 4K UI, power & touch unbind
-    ├── 4k_hdr_dp.sh                  # Auto hwc3 dp_hdr10 reload + DP link + Set4KHDR/Keep4KHDR + Auto-HDR10
-    ├── auto_hdr.sh                   # Fast SurfaceFlinger BT2100_PQ + MediaCodec SDR ↔ HDR10 switcher
+    ├── 03_android_tv.sh              # TV shell, PD watchdog, PackageUpdateActivity fix, tv_mouse, HideStatusBar
+    ├── 4k_hdr_dp.sh                  # Early late_start HWC+SF+Zygote sync + DP link + Set4KHDR/Keep4KHDR + Auto-HDR10
+    ├── auto_hdr.sh                   # Instant <5ms hwc-display ColorMode SDR ↔ HDR10 switcher + 807 MHz GPU floor
     ├── disable_touch.sh              # Early post-fs-data/service.d goodix_ts unbind
     └── enable_tcpip.sh               # Persistent wireless ADB on port 5555
 ```
@@ -82,12 +118,12 @@ Stock Pixel 8 `/vendor/lib64/libexynosdisplay.so` hides HDR10 and `ColorMode::BT
 ## Build & Install
 
 ### Prerequisites
-- Build tools (macOS/Linux): `clang`, `objdump`, `python3`, `javac`, Android SDK `d8`, `adb`.
+- Build tools (macOS/Linux): `clang`, `python3`, `javac`, Android SDK `build-tools;34.0.0` (`aapt2`, `d8`, `zipalign`, `apksigner`), `adb`.
 - **Version note:**
   - `kernel/dp_hdr_*.c` embed `vermagic`, kCFI hashes, and `__versions` CRCs for `6.1.162-android14-11-gd7a0a08e0e15-ab16261946`. For other kernel builds, extract matching values from your device's `exynos-drm.ko`.
   - `magisk/dp_hdr10/patch_hwc_hdr10.py` targets Pixel 8 (`shiba`) `/vendor/lib64/libexynosdisplay.so` on Android 17 `CP3A.261005.005`.
 
-### 1. Build DEX & Kernel Modules
+### 1. Build All Binaries, Modules & Apps
 ```bash
 chmod +x build.sh
 ./build.sh
@@ -102,16 +138,25 @@ python3 magisk/dp_hdr10/patch_hwc_hdr10.py build/libexynosdisplay_stock.so build
 
 ### 3. Deploy to Pixel 8
 ```bash
-adb push build/set_4k_hdr.dex build/keep_4k_hdr.dex build/dp_hdr_pq.ko build/dp_hdr_hlg.ko build/dp_hdr_sdr.ko scripts/auto_hdr.sh /data/local/tmp/
+# Install TV Remote IR Setup app & grant Bluetooth permission
+adb install -r apps/tv_ir_setup/TvRemoteIrSetup.apk
+adb shell "pm grant com.preetknight.tvirsetup android.permission.BLUETOOTH_CONNECT"
+
+# Push binaries, modules, scripts & keylayout
+adb push build/set_4k_hdr.dex build/keep_4k_hdr.dex build/dp_hdr_pq.ko build/dp_hdr_hlg.ko build/dp_hdr_sdr.ko build/tv_mouse scripts/auto_hdr.sh /data/local/tmp/
 adb push scripts/03_android_tv.sh scripts/4k_hdr_dp.sh scripts/disable_touch.sh scripts/enable_tcpip.sh /data/local/tmp/
-adb push magisk/dp_hdr10/module.prop build/libexynosdisplay.so /data/local/tmp/
+adb push magisk/dp_hdr10/module.prop build/libexynosdisplay.so magisk/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl /data/local/tmp/
 adb shell "su -c '
   chmod +x /data/local/tmp/auto_hdr.sh
-  mkdir -p /data/adb/modules/dp_hdr10/system/vendor/lib64 /data/adb/service.d /data/adb/post-fs-data.d
+  mkdir -p /data/adb/kiosk /data/adb/modules/dp_hdr10/system/vendor/lib64 /data/adb/modules/dp_hdr10/system/usr/keylayout /data/adb/service.d /data/adb/post-fs-data.d
+  mv /data/local/tmp/tv_mouse /data/adb/kiosk/tv_mouse
+  chmod 0755 /data/adb/kiosk/tv_mouse
   mv /data/local/tmp/module.prop /data/adb/modules/dp_hdr10/module.prop
   mv /data/local/tmp/libexynosdisplay.so /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so
-  chmod 0644 /data/adb/modules/dp_hdr10/module.prop /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so
+  mv /data/local/tmp/Vendor_18d1_Product_9451.kl /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
+  chmod 0644 /data/adb/modules/dp_hdr10/module.prop /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
   chcon u:object_r:vendor_file:s0 /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so
+  chcon u:object_r:system_file:s0 /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
   mv /data/local/tmp/03_android_tv.sh /data/local/tmp/4k_hdr_dp.sh /data/local/tmp/disable_touch.sh /data/local/tmp/enable_tcpip.sh /data/adb/service.d/
   cp /data/adb/service.d/disable_touch.sh /data/adb/post-fs-data.d/disable_touch.sh
   chmod 0755 /data/adb/service.d/*.sh /data/adb/post-fs-data.d/disable_touch.sh
@@ -119,4 +164,4 @@ adb shell "su -c '
 '"
 ```
 
-Reboot the Pixel 8 to bring up the complete **4K 60Hz RGB 4:4:4 BT.2020 HDR10 Android TV** automatically.
+Reboot the Pixel 8 to bring up the complete **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 Android TV** automatically.

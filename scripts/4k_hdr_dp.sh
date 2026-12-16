@@ -1,11 +1,7 @@
 #!/system/bin/sh
-while [ "$(getprop sys.boot_completed)" != "1" ]; do
-    sleep 2
-done
-sleep 6
-
-# Ensure vendor.hwcomposer-3 loaded the Magisk-mounted dp_hdr10 libexynosdisplay.so
-# (early_hal starts vendor.hwcomposer-3 before Magisk magic-mounts modules)
+# 1. Immediately at late_start (after Magisk magic-mount), ensure vendor.hwcomposer-3
+#    is running the Magisk-mounted dp_hdr10 libexynosdisplay.so BEFORE zygote/system_server
+#    finishes booting — prevents stale 1080p DisplayManager / layerStack=-1 black screens!
 if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && [ ! -f /data/adb/modules/dp_hdr10/disable ]; then
     MOD_INO="$(stat -c %i /vendor/lib64/libexynosdisplay.so 2>/dev/null)"
     HWC_PID="$(pidof android.hardware.composer.hwc3-service.pixel 2>/dev/null)"
@@ -14,67 +10,55 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         MAP_INO="$(awk '/libexynosdisplay\.so/ {print $5; exit}' /proc/$HWC_PID/maps 2>/dev/null)"
     fi
     if [ -n "$MOD_INO" ] && [ "$MOD_INO" != "$MAP_INO" ]; then
-        OLD_SS_PID="$(pidof system_server 2>/dev/null)"
+        echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
+        echo 8 > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
+        stop zygote
         stop surfaceflinger
         stop vendor.hwcomposer-3
         sleep 1
         start vendor.hwcomposer-3
         sleep 1
         start surfaceflinger
-        # Wait for system_server + SystemUI to settle (handles both system_server restart and in-place survival)
-        for i in $(seq 1 60); do
-            NEW_SS_PID="$(pidof system_server 2>/dev/null)"
-            if [ -n "$NEW_SS_PID" ] && \
-               ( [ "$NEW_SS_PID" != "$OLD_SS_PID" ] || [ "$i" -ge 8 ] ) && \
-               [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \
-               service check SurfaceFlinger 2>/dev/null | grep -q ": found" && \
-               service check statusbar 2>/dev/null | grep -q ": found" && \
-               dumpsys window 2>/dev/null | grep -q "mCurrentFocus="; then
-                break
-            fi
-            sleep 1
-        done
-        sleep 3
-        cmd window dismiss-keyguard 2>/dev/null
-        input keyevent 82 2>/dev/null
-        input keyevent 3 2>/dev/null
-        settings put system screen_brightness 0 2>/dev/null
-        for p in $(/system/bin/ps -ef | grep "HideStatusBar" | grep -v grep | awk '{print $2}'); do
-            kill "$p" 2>/dev/null
-        done
-        nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
+        start zygote
     fi
 fi
 
-# 4-lane HBR3 link; use dp_bpc=8 for HDMI 2.0 18Gbps cables (4K60 RGB 4:4:4 = 17.82Gbps, preserves BT.2020)
-# Set dp_bpc=10 if using an HDMI 2.1 FRL (48Gbps / 8K@60Hz) USB-C adapter
+# 2. Wait for Android boot to complete cleanly
+while [ "$(getprop sys.boot_completed)" != "1" ]; do
+    sleep 1
+done
+sleep 4
+
+# 3. Ensure DP link parameters (4-lane HBR3, 8bpc for 18Gbps HDMI 2.0 / 10 for 48Gbps HDMI 2.1)
 echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
 echo 8 > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
 
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ]; then
+# Only bounce HPD if external display does not already expose 3840x2160 modes
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&    ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160"; then
     echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
     sleep 1
     echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
     sleep 3
 fi
 
+# 4. Lock 4K 59.94Hz (cinema cadence) and configure 16:9 4K mirrored layout
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
 
-sleep 2
+sleep 1
 wm size 2160x3840 -d 0
 wm density 640 -d 0
 cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
 cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
 cmd window user-rotation -d 0 lock 1 2>/dev/null
 
-# Tag initial SDR desktop as RGB Full Range (Q=2) so LG/OLED Video Range: Auto never crushes blacks
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
-   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+# 5. Tag initial SDR desktop as RGB Full Range (Q=2)
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
     insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
 fi
 
+# 6. Start Keep4KHDR (maintains 4K@59.94Hz + powers off built-in OLED) and event-driven auto_hdr.sh
 for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|auto_hdr\.sh" | grep -v grep | awk '{print $2}'); do
     kill "$p" 2>/dev/null
 done

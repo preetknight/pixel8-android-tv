@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#16213E"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle IR signal arcs at top -->
+    <path
+        android:strokeColor="#60A5FA"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M42,26 A17,17 0 0,1 66,26" />
+    <path
+        android:strokeColor="#3B82F6"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M35,19 A27,27 0 0,1 73,19" />
+    <!-- Remote body -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M42,34 h24 a8,8 0 0,1 8,8 v44 a8,8 0 0,1 -8,8 h-24 a8,8 0 0,1 -8,-8 v-44 a8,8 0 0,1 8,-8 z" />
+    <!-- Power button red dot -->
+    <path
+        android:fillColor="#EF4444"
+        android:pathData="M54,44 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- D-Pad ring -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M54,62 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M54,62 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <!-- Volume bar -->
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M44,78 h20 a3,3 0 0,1 0,6 h-20 a3,3 0 0,1 0,-6 z" />
+</vector>
