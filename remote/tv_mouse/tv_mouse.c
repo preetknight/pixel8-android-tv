@@ -74,7 +74,6 @@ typedef signed long        s64;
 #define KEY_MUTE            113
 #define KEY_BACK            158
 #define KEY_HOMEPAGE        172
-#define KEY_SEARCH          217   /* Google TV Streamer Remote Mic / Assistant button */
 #define KEY_UNKNOWN         240
 #define BTN_LEFT            0x110
 #define BTN_RIGHT           0x111
@@ -375,7 +374,6 @@ void _start(void) {
         s64 last_scroll_ms = 0;
         s64 last_mute_ms = 0;
         s64 last_launch_ms = 0;
-        s64 mic_down_ms = 0;
         u32 last_msc = 0;
 
         for (;;) {
@@ -449,29 +447,8 @@ void _start(void) {
                     }
 
                     if (!mouse_on) {
-                        /* Normal Mode shortcuts:
-                         *   YouTube button       -> TizenTube Cobalt (Ad-free)
-                         *   Netflix button       -> Nuvio
-                         *   Mic button short     -> TV Remote IR Setup
-                         *   Mic button long >=500ms -> Android Settings
-                         */
-                        if (ev.code == KEY_SEARCH) {
-                            if (ev.value == 1) {
-                                mic_down_ms = now_ms();
-                            } else if (ev.value == 0 && mic_down_ms > 0) {
-                                s64 t = now_ms();
-                                s64 held = t - mic_down_ms;
-                                mic_down_ms = 0;
-                                if (t - last_launch_ms >= 500) {
-                                    last_launch_ms = t;
-                                    if (held >= 500) {
-                                        launch_app("com.android.settings/.homepage.SettingsHomepageActivity");
-                                    } else {
-                                        launch_app("com.preetknight.tvirsetup/.MainActivity");
-                                    }
-                                }
-                            }
-                        } else if (ev.code == KEY_UNKNOWN && ev.value == 1) {
+                        /* Normal Mode shortcuts: YouTube -> TizenTube, Netflix -> Nuvio */
+                        if (ev.code == KEY_UNKNOWN && ev.value == 1) {
                             s64 t = now_ms();
                             if (t - last_launch_ms >= 600) {
                                 if (last_msc == MSC_YOUTUBE) {
