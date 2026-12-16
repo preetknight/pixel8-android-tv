@@ -58,7 +58,9 @@ fi
 WATCHER_PID=$!
 trap 'kill $WATCHER_PID 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null; exit 0' EXIT INT TERM
 
-# 2. Pure event-driven logcat watcher: direct hwc-display ColorMode hook (<5ms instant HDR10/SDR switching, works on ALL players!)
+# 2. Pure event-driven logcat watcher: direct hwc-display ColorMode hook
+# Note: dp_hdr10 remaps BT2100_PQ (11) -> NATIVE (0) inside libexynosdisplay.so before logging!
+# So mode(0) = BT2100_PQ (verify via is_pq_active), while mode(7)=SRGB & mode(9)=DISPLAY_P3 = instant SDR.
 logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I MediaCodec:D DisplayPowerController:V MediaSessionStack:I ActivityTaskManager:I *:S | while IFS= read -r line; do
     case "$line" in
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(11)"*)
@@ -67,7 +69,16 @@ logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I Me
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(12)"*)
             set_state hlg &
             ;;
-        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(0)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(7)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(9)"*)
+        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(0)"*)
+            (
+                if is_pq_active; then
+                    set_state pq
+                else
+                    set_state sdr
+                fi
+            ) &
+            ;;
+        *"[ExternalDisplay] setColorModeWithRenderIntent: mode(7)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(9)"*)
             set_state sdr &
             ;;
         *"color-transfer = 6"*|*"changing to: 'manual [ hdr ]'"*)
