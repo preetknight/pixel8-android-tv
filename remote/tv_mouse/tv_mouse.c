@@ -8,6 +8,7 @@
  * Controls:
  *   Star (★) button (keycode 423 / MSC 0x000c0186) : Toggle Mouse Mode ON / OFF
  *   Double-press Mute (keycode 113, <450ms)        : Backup Toggle ON / OFF
+ *   Pixel 8 side Volume Up/Down (gpio_keys)        : Toggle Find My Remote BLE Buzzer (Ring 30s / Stop)
  *   While Mouse Mode is ON:
  *     D-Pad Up/Down/Left/Right : Smooth 60fps cursor movement with acceleration
  *     OK / Center (353)        : Left Mouse Click (hold OK + D-Pad to drag/scroll!)
@@ -72,6 +73,8 @@ typedef signed long        s64;
 #define KEY_RIGHT           106
 #define KEY_DOWN            108
 #define KEY_MUTE            113
+#define KEY_VOLUMEDOWN      114
+#define KEY_VOLUMEUP        115
 #define KEY_BACK            158
 #define KEY_HOMEPAGE        172
 #define KEY_UNKNOWN         240
@@ -271,34 +274,39 @@ static void destroy_uinput_mouse(int *ufd) {
     }
 }
 
-static int find_remote_evdev(void) {
+static int find_evdev_by_name(const char *target) {
     char path[32];
     char name[128];
     const char prefix[] = "/dev/input/event";
-    const char match1[] = "Google TV Remote";
-    const char match2[] = "Remote";
 
-    for (int pass = 0; pass < 2; pass++) {
-        const char *target = (pass == 0) ? match1 : match2;
-        for (int i = 0; i < 20; i++) {
-            int k = 0;
-            while (prefix[k]) { path[k] = prefix[k]; k++; }
-            if (i >= 10) path[k++] = (char)('0' + (i / 10));
-            path[k++] = (char)('0' + (i % 10));
-            path[k] = 0;
+    for (int i = 0; i < 20; i++) {
+        int k = 0;
+        while (prefix[k]) { path[k] = prefix[k]; k++; }
+        if (i >= 10) path[k++] = (char)('0' + (i / 10));
+        path[k++] = (char)('0' + (i % 10));
+        path[k] = 0;
 
-            int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_RDONLY | O_CLOEXEC, 0);
-            if (fd < 0) continue;
-            zero_mem(name, sizeof(name));
-            if (sys3(SYS_ioctl, (u64)fd, EVIOCGNAME_128, (u64)name) >= 0) {
-                if (str_contains(name, target)) {
-                    return fd;
-                }
+        int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_RDONLY | O_CLOEXEC, 0);
+        if (fd < 0) continue;
+        zero_mem(name, sizeof(name));
+        if (sys3(SYS_ioctl, (u64)fd, EVIOCGNAME_128, (u64)name) >= 0) {
+            if (str_contains(name, target)) {
+                return fd;
             }
-            sys1(SYS_close, (u64)fd);
         }
+        sys1(SYS_close, (u64)fd);
     }
     return -1;
+}
+
+static int find_remote_evdev(void) {
+    int fd = find_evdev_by_name("Google TV Remote");
+    if (fd >= 0) return fd;
+    return find_evdev_by_name("Remote");
+}
+
+static int find_gpio_keys_evdev(void) {
+    return find_evdev_by_name("gpio_keys");
 }
 
 static void enter_mouse_mode(int rfd, int *ufd, int *mouse_on) {
@@ -354,13 +362,89 @@ static void launch_app(const char *component) {
     sys4(SYS_wait4, (u64)pid, 0, 0, 0);
 }
 
+static void ring_remote(int stop) {
+    /* Double-fork /system/bin/cmd activity broadcast (zero zombies, zero blocking) */
+    s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        s64 pid2 = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (pid2 == 0) {
+            const char *argv[12];
+            argv[0] = "/system/bin/cmd";
+            argv[1] = "activity";
+            argv[2] = "broadcast";
+            argv[3] = "-n";
+            argv[4] = "com.preetknight.tvirsetup/.FindRemoteReceiver";
+            argv[5] = "-a";
+            if (stop) {
+                argv[6] = "com.preetknight.tvirsetup.STOP_RING";
+                argv[7] = 0;
+            } else {
+                argv[6] = "com.preetknight.tvirsetup.RING";
+                argv[7] = "--ei";
+                argv[8] = "seconds";
+                argv[9] = "30";
+                argv[10] = 0;
+            }
+            const char *envp[1];
+            envp[0] = 0;
+            sys3(SYS_execve, (u64)argv[0], (u64)argv, (u64)envp);
+            sys1(SYS_exit, 127);
+        }
+        sys1(SYS_exit, 0);
+    }
+    sys4(SYS_wait4, (u64)pid, 0, 0, 0);
+}
+
+static void handle_gpio_key(int gfd, s64 *last_vol_ms, s64 *ring_until_ms) {
+    struct input_event ev;
+    s64 n = sys3(SYS_read, (u64)gfd, (u64)&ev, sizeof(ev));
+    if (n != (s64)sizeof(ev)) return;
+    if (ev.type == EV_KEY && ev.value == 1 && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN)) {
+        s64 t = now_ms();
+        if (t - *last_vol_ms >= 400) {
+            *last_vol_ms = t;
+            if (t < *ring_until_ms) {
+                ring_remote(1);
+                *ring_until_ms = 0;
+            } else {
+                ring_remote(0);
+                *ring_until_ms = t + 31000LL;
+            }
+        }
+    }
+}
+
 /* Entry point (_start) — no libc required */
 __attribute__((noreturn, section(".text.entry")))
 void _start(void) {
+    int gfd = find_gpio_keys_evdev();
+    s64 last_vol_ms = 0;
+    s64 ring_until_ms = 0;
+
     for (;;) {
+        if (gfd < 0) gfd = find_gpio_keys_evdev();
         int rfd = find_remote_evdev();
         if (rfd < 0) {
-            sleep_ms(2000);
+            if (gfd >= 0) {
+                /* Even while remote is asleep/disconnected, listen passively on Pixel 8 Volume buttons to ring it! */
+                struct pollfd gpfd;
+                gpfd.fd = gfd;
+                gpfd.events = POLLIN;
+                gpfd.revents = 0;
+                struct timespec ts;
+                ts.tv_sec = 2;
+                ts.tv_nsec = 0;
+                s64 pr = sys5(SYS_ppoll, (u64)&gpfd, 1, (u64)&ts, 0, 8);
+                if (pr > 0 && (gpfd.revents & POLLIN)) {
+                    handle_gpio_key(gfd, &last_vol_ms, &ring_until_ms);
+                } else if (pr > 0 && (gpfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    sys1(SYS_close, (u64)gfd);
+                    gfd = -1;
+                }
+            } else {
+                sleep_ms(2000);
+            }
             continue;
         }
 
@@ -377,10 +461,17 @@ void _start(void) {
         u32 last_msc = 0;
 
         for (;;) {
-            struct pollfd pfd;
-            pfd.fd = rfd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
+            struct pollfd pfds[2];
+            u64 nfds = 1;
+            pfds[0].fd = rfd;
+            pfds[0].events = POLLIN;
+            pfds[0].revents = 0;
+            if (gfd >= 0) {
+                pfds[1].fd = gfd;
+                pfds[1].events = POLLIN;
+                pfds[1].revents = 0;
+                nfds = 2;
+            }
 
             int moving = mouse_on && (dir_up || dir_down || dir_left || dir_right || scroll_up || scroll_down);
             struct timespec ts;
@@ -391,18 +482,26 @@ void _start(void) {
                 pts = &ts;
             }
 
-            s64 pr = sys5(SYS_ppoll, (u64)&pfd, 1, (u64)pts, 0, 8);
+            s64 pr = sys5(SYS_ppoll, (u64)pfds, nfds, (u64)pts, 0, 8);
             if (pr < 0) {
                 /* Interrupted or error */
                 sleep_ms(50);
                 continue;
             }
-            if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            if (pr > 0 && nfds == 2) {
+                if (pfds[1].revents & POLLIN) {
+                    handle_gpio_key(gfd, &last_vol_ms, &ring_until_ms);
+                } else if (pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    sys1(SYS_close, (u64)gfd);
+                    gfd = -1;
+                }
+            }
+            if (pr > 0 && (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
                 /* Remote disconnected / slept — break out so we close fd and wait cleanly */
                 break;
             }
 
-            if (pr > 0 && (pfd.revents & POLLIN)) {
+            if (pr > 0 && (pfds[0].revents & POLLIN)) {
                 struct input_event ev;
                 s64 n = sys3(SYS_read, (u64)rfd, (u64)&ev, sizeof(ev));
                 if (n != (s64)sizeof(ev)) {
@@ -416,6 +515,10 @@ void _start(void) {
                 }
 
                 if (ev.type == EV_KEY) {
+                    /* Any button pressed on the remote itself stops ringing — clear local ring timer */
+                    if (ev.value == 1 && ring_until_ms != 0) {
+                        ring_until_ms = 0;
+                    }
                     /* Primary Toggle: Star (★) button (keycode 423 or MSC 0x000c0186) */
                     if ((ev.code == KEY_STAR_MACRO1 || last_msc == MSC_STAR) && ev.value == 1) {
                         last_msc = 0;

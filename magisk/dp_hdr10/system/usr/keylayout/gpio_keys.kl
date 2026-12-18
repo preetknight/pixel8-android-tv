@@ -1,0 +1,7 @@
+# Pixel 8 Android TV Box physical side button keylayout (gpio_keys / event0)
+# Keep Power button 100% stock; unmap physical side Volume Up/Down (115/114) so pressing them
+# triggers Find My Remote (via tv_mouse) without changing Android system volume or showing
+# a volume bar on the TV.
+# Bootloader combos (Power + Vol Down for Fastboot/Recovery) and Magisk Safe Mode run before
+# Android boots and are completely unaffected.
+key 116   POWER

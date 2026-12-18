@@ -93,8 +93,11 @@ Because phones lack hardware HDMI-CEC over USB-C DisplayPort Alt Mode, **TV Remo
   - **LG** (`NEC 0x04`), **Samsung** (`NECx2 0x07`), **Sony Bravia** (`SIRC 12-bit 40kHz`), **TCL** (Code 1 `RCA-38` & Code 2 `NEC 0xC7EA`), **Hisense** (Code 1 `VIDAA 0x04BF` & Code 2 `NEC 0x04`), **Vizio / OnePlus**, **Philips** (`RC5 36kHz`), **Panasonic** (`Kaseikyo 48-bit`), **Toshiba** (`NEC 0x40`), **Xiaomi / Mi / Redmi**, plus **Reset to Bluetooth** (clears IR codes).
 - Plug Pixel 8 into any TV anywhere → open **TV Remote IR** from the launcher → select the TV brand → press OK → Power/Volume/Mute immediately control that TV over hardware IR (even when Pixel 8 is powered off).
 
-### 6. Native 4 KB Kernel Virtual Mouse & Remote Shortcuts (`remote/tv_mouse/`, `magisk/dp_hdr10/system/usr/keylayout/`)
-A freestanding static AArch64 Linux binary (**4 KB**, **0.0% idle CPU**, **8 KB RAM**, zero overlays / zero Accessibility / never blocked by Android Tapjacking on APK Install or Permission popups):
+### 6. Native 6 KB Kernel Virtual Mouse, Remote Shortcuts & Physical Find My Remote Button (`remote/tv_mouse/`, `magisk/dp_hdr10/system/usr/keylayout/`)
+A freestanding static AArch64 Linux binary (**~6 KB**, **0.0% idle CPU**, **8 KB RAM**, zero overlays / zero Accessibility / never blocked by Android Tapjacking on APK Install or Permission popups):
+- **Physical "Find My Remote" Button on Pixel 8 (Google TV Streamer Style):**
+  - Passively listens on Pixel 8's physical side volume keys (`gpio_keys` / `event0`, zero `EVIOCGRAB` so Power button stays 100% stock and Fastboot/Recovery combos remain untouched): pressing **Volume Up or Volume Down** on the phone body immediately toggles the **Google TV Remote BLE buzzer (`18030001`, 30 s)**—even while the remote is asleep!
+  - Paired with `gpio_keys.kl` (keeps `key 116 POWER` stock, unmaps physical `114`/`115` in Android) so pressing the side button never alters Android system volume or pops up a volume slider on the TV.
 - **Normal Mode:**
   - **Star (★) button** *(or double-press Mute)* → Toggle native 60fps kernel `/dev/uinput` **Virtual Mouse ON / OFF**
   - **YouTube button** → Launch **TizenTube Cobalt (Ad-free)** instantly from any screen
@@ -135,7 +138,8 @@ A freestanding static AArch64 Linux binary (**4 KB**, **0.0% idle CPU**, **8 KB 
 │       ├── patch_hwc_hdr10.py        # Binary patcher for Pixel 8 /vendor/lib64/libexynosdisplay.so (+ metadata hook)
 │       └── system/
 │           ├── usr/keylayout/
-│           │   └── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout (prevents shortcut key leaks)
+│           │   ├── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout (prevents shortcut key leaks)
+│           │   └── gpio_keys.kl                # Keeps Power stock; unmaps side Vol keys for physical Find My Remote button
 │           └── vendor/etc/
 │               └── media_codecs_c2.xml         # Caps 4K60 AV1 -> 4K30 so YouTube 4K60 HDR uses 120fps VP9 HW decoder
 ├── remote/
@@ -182,7 +186,7 @@ adb shell "pm grant com.preetknight.tvirsetup android.permission.BLUETOOTH_CONNE
 # Push binaries, modules, scripts & keylayout
 adb push build/set_4k_hdr.dex build/keep_4k_hdr.dex build/dp_hdr_pq.ko build/dp_hdr_hlg.ko build/dp_hdr_sdr.ko build/tv_mouse scripts/auto_hdr.sh /data/local/tmp/
 adb push scripts/03_android_tv.sh scripts/4k_hdr_dp.sh scripts/disable_touch.sh scripts/enable_tcpip.sh /data/local/tmp/
-adb push magisk/dp_hdr10/module.prop build/libexynosdisplay.so magisk/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl /data/local/tmp/
+adb push magisk/dp_hdr10/module.prop build/libexynosdisplay.so magisk/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl magisk/dp_hdr10/system/usr/keylayout/gpio_keys.kl /data/local/tmp/
 adb shell "su -c '
   chmod +x /data/local/tmp/auto_hdr.sh
   mkdir -p /data/adb/kiosk /data/adb/modules/dp_hdr10/system/vendor/lib64 /data/adb/modules/dp_hdr10/system/usr/keylayout /data/adb/service.d /data/adb/post-fs-data.d
@@ -190,10 +194,10 @@ adb shell "su -c '
   chmod 0755 /data/adb/kiosk/tv_mouse
   mv /data/local/tmp/module.prop /data/adb/modules/dp_hdr10/module.prop
   mv /data/local/tmp/libexynosdisplay.so /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so
-  mv /data/local/tmp/Vendor_18d1_Product_9451.kl /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
-  chmod 0644 /data/adb/modules/dp_hdr10/module.prop /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
+  mv /data/local/tmp/Vendor_18d1_Product_9451.kl /data/local/tmp/gpio_keys.kl /data/adb/modules/dp_hdr10/system/usr/keylayout/
+  chmod 0644 /data/adb/modules/dp_hdr10/module.prop /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so /data/adb/modules/dp_hdr10/system/usr/keylayout/*.kl
   chcon u:object_r:vendor_file:s0 /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so
-  chcon u:object_r:system_file:s0 /data/adb/modules/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl
+  chcon u:object_r:system_file:s0 /data/adb/modules/dp_hdr10/system/usr/keylayout/*.kl
   mv /data/local/tmp/03_android_tv.sh /data/local/tmp/4k_hdr_dp.sh /data/local/tmp/disable_touch.sh /data/local/tmp/enable_tcpip.sh /data/adb/service.d/
   cp /data/adb/service.d/disable_touch.sh /data/adb/post-fs-data.d/disable_touch.sh
   chmod 0755 /data/adb/service.d/*.sh /data/adb/post-fs-data.d/disable_touch.sh
