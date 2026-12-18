@@ -8,7 +8,7 @@
  * Controls:
  *   Star (★) button (keycode 423 / MSC 0x000c0186) : Toggle Mouse Mode ON / OFF
  *   Double-press Mute (keycode 113, <450ms)        : Backup Toggle ON / OFF
- *   Pixel 8 side Volume Up/Down (gpio_keys)        : Toggle Find My Remote BLE Buzzer (Ring 30s / Stop)
+ *   Pixel 8 side Volume Up / Volume Down (gpio_keys): Volume Up = Ring Remote (30s), Volume Down = Stop Ring
  *   While Mouse Mode is ON:
  *     D-Pad Up/Down/Left/Right : Smooth 60fps cursor movement with acceleration
  *     OK / Center (353)        : Left Mouse Click (hold OK + D-Pad to drag/scroll!)
@@ -400,17 +400,16 @@ static void handle_gpio_key(int gfd, s64 *last_vol_ms, s64 *ring_until_ms) {
     struct input_event ev;
     s64 n = sys3(SYS_read, (u64)gfd, (u64)&ev, sizeof(ev));
     if (n != (s64)sizeof(ev)) return;
-    if (ev.type == EV_KEY && ev.value == 1 && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN)) {
+    if (ev.type == EV_KEY && ev.value == 1) {
         s64 t = now_ms();
-        if (t - *last_vol_ms >= 400) {
+        if (ev.code == KEY_VOLUMEUP && (t - *last_vol_ms >= 800)) {
             *last_vol_ms = t;
-            if (t < *ring_until_ms) {
-                ring_remote(1);
-                *ring_until_ms = 0;
-            } else {
-                ring_remote(0);
-                *ring_until_ms = t + 31000LL;
-            }
+            ring_remote(0);
+            *ring_until_ms = t + 31000LL;
+        } else if (ev.code == KEY_VOLUMEDOWN && (t - *last_vol_ms >= 400)) {
+            *last_vol_ms = t;
+            ring_remote(1);
+            *ring_until_ms = 0;
         }
     }
 }

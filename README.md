@@ -82,7 +82,7 @@ Stock Pixel 8 `/vendor/lib64/libexynosdisplay.so` hides HDR10 and `ColorMode::BT
 - **Instant `<5ms` Event-Driven `scripts/auto_hdr.sh`:**
   - Hooks directly into **`hwc-display:D`** (`[ExternalDisplay] setColorModeWithRenderIntent` + `HWC2: setLayerPerFrameMetadata key(0..11)`) for near-instant **<5ms** HDR10 entry/exit and **real per-movie dynamic mastering + MaxCLL/MaxFALL passthrough** (pure-POSIX integer math, zero `awk` forks, zero `dumpsys SurfaceFlinger` polling during playback).
   - Includes a **250 ms SDR-exit debounce** so 1-frame `mode(7)` blips during player HDR `SurfaceView` recreation (e.g., Nuviofy `RecriaHdr`) never cause a 1-second HDR→SDR→HDR dropout.
-  - Checks `hpd=1` and `link_status=1` before any `insmod` (safe against mid-playback cable unplugs).
+  - Checks `hpd=1` and `link_status=1` before any `insmod` and automatically self-heals `DQE1` + DP 1.4 SDP v1.3 `AVI`/`DRM` after any TV power off/on, HDMI input switch, cable replug, or `dp_enable` mode lock.
   - **Dynamic Mali GPU HDR Floor:** Raises `/sys/devices/platform/1f000000.mali/scaling_min_freq` to **`807 MHz`** only while HDR is active (cutting RenderEngine frame time from ~10.2 ms to **~3.8 ms** with **0 dropped frames**), then drops back to stock **`150 MHz`** on SDR/Home.
 - **LG OLED TV Tip:** Keep **`Color Gamut = Auto Detect`** and **`Video Range = Auto`** (both work out-of-the-box for true `BT.2020` HDR10 and `BT.709` SDR via Tensor G3's dual DP 1.4 SDP v1.3 engines + `DQE1` hardware scaling!) and keep **`4:4:4 Pass Through = OFF`** (so LG **Real Cinema** & **TruMotion** stay enabled for smooth 24p playback).
 
@@ -96,7 +96,7 @@ Because phones lack hardware HDMI-CEC over USB-C DisplayPort Alt Mode, **TV Remo
 ### 6. Native 6 KB Kernel Virtual Mouse, Remote Shortcuts & Physical Find My Remote Button (`remote/tv_mouse/`, `magisk/dp_hdr10/system/usr/keylayout/`)
 A freestanding static AArch64 Linux binary (**~6 KB**, **0.0% idle CPU**, **8 KB RAM**, zero overlays / zero Accessibility / never blocked by Android Tapjacking on APK Install or Permission popups):
 - **Physical "Find My Remote" Button on Pixel 8 (Google TV Streamer Style):**
-  - Passively listens on Pixel 8's physical side volume keys (`gpio_keys` / `event0`, zero `EVIOCGRAB` so Power button stays 100% stock and Fastboot/Recovery combos remain untouched): pressing **Volume Up or Volume Down** on the phone body immediately toggles the **Google TV Remote BLE buzzer (`18030001`, 30 s)**—even while the remote is asleep!
+  - Passively listens on Pixel 8's physical side volume keys (`gpio_keys` / `event0`, zero `EVIOCGRAB` so Power button stays 100% stock and Fastboot/Recovery combos remain untouched): **Volume Up** rings the **Google TV Remote BLE buzzer (`18030001`, 30 s)** even while asleep, and **Volume Down** (or any button on the remote) stops ringing immediately.
   - Paired with `gpio_keys.kl` (keeps `key 116 POWER` stock, unmaps physical `114`/`115` in Android) so pressing the side button never alters Android system volume or pops up a volume slider on the TV.
 - **Normal Mode:**
   - **Star (★) button** *(or double-press Mute)* → Toggle native 60fps kernel `/dev/uinput` **Virtual Mouse ON / OFF**

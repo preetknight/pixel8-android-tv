@@ -140,15 +140,49 @@ emit_hdr_meta() {
 # Sync initial state once at startup
 if is_pq_active; then
     set_state pq
+else
+    echo "reset" > "$STATE_FILE"
+    set_state sdr
 fi
 
-# 1. Idle-only safety watcher: NEVER calls dumpsys SurfaceFlinger during active HDR playback
+# 1. Idle-only safety & DP hotplug/re-enable self-heal watcher:
+#    NEVER calls dumpsys SurfaceFlinger or dmesg during active HDR playback!
+#    Automatically re-applies DQE1 + DP 1.4 SDP v1.3 AVI/DRM after TV power off/on,
+#    HDMI input switch, cable replug, or Keep4KHDR 1080p->4K mode lock.
 (
+    PREV_DP="$(dmesg 2>/dev/null | grep 'dp_enable: DP State changed to RUN' | tail -n 1)"
+    WAS_DOWN=0
     while true; do
-        CUR="$(cat "$STATE_FILE" 2>/dev/null)"
-        if [ "$CUR" != "pq" ]; then
-            if is_pq_active; then
-                set_state pq
+        if ! dp_link_up; then
+            WAS_DOWN=1
+        else
+            CUR="$(cat "$STATE_FILE" 2>/dev/null)"
+            REAPPLY=0
+            if [ "$WAS_DOWN" = "1" ]; then
+                WAS_DOWN=0
+                REAPPLY=1
+            elif [ "$CUR" != "pq" ]; then
+                LAST_DP="$(dmesg 2>/dev/null | grep 'dp_enable: DP State changed to RUN' | tail -n 1)"
+                if [ -n "$LAST_DP" ] && [ "$LAST_DP" != "$PREV_DP" ]; then
+                    PREV_DP="$LAST_DP"
+                    REAPPLY=1
+                fi
+            fi
+            if [ "$REAPPLY" = "1" ]; then
+                sleep 1
+                if dp_link_up; then
+                    echo "reset" > "$STATE_FILE"
+                    if is_pq_active; then
+                        set_state pq 1
+                    else
+                        set_state sdr
+                    fi
+                    PREV_DP="$(dmesg 2>/dev/null | grep 'dp_enable: DP State changed to RUN' | tail -n 1)"
+                fi
+            elif [ "$CUR" != "pq" ]; then
+                if is_pq_active; then
+                    set_state pq
+                fi
             fi
         fi
         sleep 3
