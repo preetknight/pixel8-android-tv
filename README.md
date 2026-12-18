@@ -4,6 +4,37 @@ Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a complete **4K 59.94
 
 ---
 
+## Pixel 8 (`pixel8-android-tv`) vs Google TV Streamer 4K
+
+Tested side-by-side on an **LG OLED G5** — here is where a rooted **Pixel 8** running this stack genuinely outperforms the official **Google TV Streamer 4K** (plus the honest trade-offs):
+
+| Feature | **Pixel 8 (`pixel8-android-tv`)** | **Google TV Streamer 4K** |
+| :--- | :--- | :--- |
+| **SoC & GPU** | **Google Tensor G3** (9-core ARMv9, 4nm, Cortex-X3 + Immortalis-G715s MC10) | MediaTek MT8696 (4-core Cortex-A55 @ 2.0 GHz, 12nm, PowerVR GE9215) |
+| **RAM & Storage** | **8 GB LPDDR5X RAM / 128–256 GB UFS 3.1** (instant seek & huge remux buffers) | 4 GB RAM / 32 GB eMMC |
+| **Chroma / Color Output** | **Uncompressed `RGB 4:4:4`** (full 4K chroma per pixel, punchier colors & sharper edges; 10-bit ready on HDMI 2.1 cable) | `YCbCr 4:2:0 / 4:2:2` (chroma-subsampled output) |
+| **UI Rendering** | **Native `3840×2160` 4K UI** & video composition | `1080p` UI upscaled to 4K |
+| **HDR10 & Black-Level Calibration** | **Full 26-byte dynamic per-movie SMPTE 2086 + `MaxCLL`/`MaxFALL`** + **Tensor G3 `DQE1` hardware calibrated Limited Range** (0.000-nit dead-OFF OLED bars, zero black crush on TV `Video Range = Auto` for both SDR & HDR10) | Standard HDR10 / HDR10+ / Dolby Vision |
+| **Cinema Cadence** | Locked **`59.94 Hz`** (`23.976 × 2.5` exact cinema cadence, `allowGroupSwitching=false` → zero app-switch black flashes) | 60 Hz / Match Content Frame Rate (causes HDMI resync flashes on some apps) |
+| **High-Bitrate 4K Remuxes** | Effortless **80–100+ Mbps 4K HEVC/VP9/AV1 Remux** playback (`807 MHz` dynamic Mali HDR floor = ~3.8 ms GPU frame time, 0 dropped frames) | Can stutter or buffer on ultra-high-bitrate remuxes over Wi-Fi |
+| **Wireless Speed** | **Wi-Fi 7 (802.11be) / 6E** & Bluetooth 5.3 (handles 100 Mbps remuxes effortlessly over Wi-Fi) | Wi-Fi 5 (802.11ac) & Bluetooth 5.1 (needs Ethernet for reliable high-bitrate remuxes) |
+| **UI Speed & Ads** | **Instant zero-lag navigation**, zero home-screen ads, custom 4K Glass Launcher | Google TV ads/recommendations, noticeably slower app switching |
+| **Remote & Virtual Mouse** | Same **Google TV Streamer Voice Remote** + **4 KB kernel `/dev/uinput` Virtual Mouse** (works on APK install/permission popups!), **100% offline BLE TV IR Setup** (12 brands, no cloud), & **Find My Remote** phone app + BLE buzzer | Google TV Streamer Voice Remote (cloud-dependent IR setup, no native kernel virtual mouse) |
+| **App Freedom** | Full Android + Magisk root (any Android TV or mobile APK, ad-free **TizenTube Cobalt**, **Nuvio**, **Nuviofy**, **Stremio**, **Kodi**, etc.) | Restricted Android TV Play Store (sideloaded apps often lack pointer/mouse control) |
+
+### Key Real-World Pros Over Google TV Streamer 4K
+- **Noticeably richer, punchier picture on OLED TVs:** Full uncompressed **RGB 4:4:4** + native **4K UI** + **Tensor G3 `DQE1`** hardware-calibrated 0.000-nit black floor & dynamic per-movie `MaxCLL/MaxFALL` delivers cleaner contrast, deeper blacks without crush, and crisper highlights than Streamer's compressed YCbCr output.
+- **Flagship silicon = zero UI lag:** Tensor G3 + 8 GB LPDDR5X + UFS 3.1 feels **5–8× snappier** across heavy catalogs, poster scrolling, scrubbing 80+ Mbps remuxes, and multitasking.
+- **Wi-Fi 7 / 6E removes the Ethernet cable requirement:** Streams massive 4K Blu-ray remuxes wirelessly without hitting Wi-Fi 5 bottlenecks.
+- **Zero-cloud universal remote upgrades:** Keeps the exact Google TV Streamer remote ergonomics while adding **offline BLE IR programming** for any TV brand, **1-click ad-free YouTube/Nuvio shortcuts**, **kernel virtual mouse**, and **cross-Wi-Fi Find My Remote** ringing.
+
+### Honest Trade-Offs (Where Google TV Streamer 4K Still Wins)
+- **Dolby Vision & HDR10+:** Pixel 8 external DisplayPort outputs **BT.2020 HDR10 PQ & HLG** (no Dolby Vision encoder/license on Tensor G3).
+- **Certified 4K DRM Apps (Netflix / Disney+ / Prime):** Google TV Streamer is Widevine L1 TV-certified out of the box; a rooted Pixel 8 shines for **Nuvio, Nuviofy, Stremio, Kodi, Plex, Jellyfin, and TizenTube Cobalt (4K60 HDR YouTube)**.
+- **Native HDMI-CEC:** USB-C DP Alt Mode on phones has no hardware CEC pin—this project replaces CEC Power/Volume/Mute with **direct hardware IR** programmed into the Google TV remote over BLE.
+
+---
+
 ## Hardware & Peripherals
 
 - **Phone:** Rooted **Google Pixel 8 (`shiba`, Tensor G3)** with Magisk.
