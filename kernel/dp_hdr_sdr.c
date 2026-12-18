@@ -18,13 +18,33 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
-static inline void disable_dqe1_gamma_matrix(void) {
+static inline void apply_dqe1_sdr_limited(u32 dp_ctrl) {
     volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
     volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
     if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
-        /* SDR RGB uses native Full Range (0..255); bypass Tensor G3 DQE1 GAMMA_MATRIX on HDR -> SDR exit */
-        if (readl_raw(dqe1 + 0x1400) != 0U) {
-            writel_raw(0U, dqe1 + 0x1400);
+        /* Tensor G3 DQE1 pipeline order: GAMMA_MATRIX (0x1400) -> DEGAMMA (0x1800) -> REGAMMA0 (0x2400) -> DISP_DITHER.
+         * In ColorMode::SRGB (7), HWC enables DEGAMMA (0x1800=1) with an sRGB_EOTF^(1/2.2) LUT:
+         *   DX=28 (0x1C) -> DY=254/4095 (15.82/255 = pure OLED black, 63.45/1023 @ 10b),
+         *   DX=946       -> DY=3774/4095 (235.0/255), DX=943 -> DY=3763/4095 (940.0/1023).
+         * Pre-compensating GAMMA_MATRIX before DEGAMMA gives exact 16..235 / 64..940 without fighting HWC!
+         * If DEGAMMA is off (0), fall back to direct linear Limited Range (k=1759/1754, o=63/64).
+         */
+        u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
+        u32 deg_on = readl_raw(dqe1 + 0x1800) & 1U;
+        u32 kv     = deg_on ? (is10 ? 0x00000726U : 0x0000072CU)
+                            : (is10 ? 0x000006DAU : 0x000006DFU);
+        u32 ov     = deg_on ? 0x0000001CU
+                            : (is10 ? 0x00000040U : 0x0000003FU);
+        u32 ov0    = (ov << 16) | ov;
+        if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
+            writel_raw(kv,  dqe1 + 0x1404);
+            writel_raw(0U,  dqe1 + 0x1408);
+            writel_raw(kv,  dqe1 + 0x140C);
+            writel_raw(0U,  dqe1 + 0x1410);
+            writel_raw(kv,  dqe1 + 0x1414);
+            writel_raw(ov0, dqe1 + 0x1418);
+            writel_raw(ov,  dqe1 + 0x141C);
+            writel_raw(1U,  dqe1 + 0x1400);
             writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
         }
     }
@@ -42,8 +62,8 @@ int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
-    // 0. Bypass Tensor G3 DQE1 GAMMA_MATRIX so SDR outputs native bit-exact Full Range (0..255)
-    disable_dqe1_gamma_matrix();
+    // 0. Program Tensor G3 DQE1 GAMMA_MATRIX (DEGAMMA-compensated) for exact Limited Range (matches TV Video Range Auto!)
+    apply_dqe1_sdr_limited(readl_raw(base + 0x400));
 
     // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
     u32 pkt = readl_raw(base + 0xc10);
@@ -56,9 +76,9 @@ int init_module(void) {
     writel_raw(0x00565420U, base + 0xc74);
     writel_raw(0x00000001U, base + 0xc78);
 
-    // 2. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3) to match Android's 0-255 sRGB output
+    // 2. Clear BT.2020 colorimetry bits and set RGB Limited Range (Q=1 -> 0x04 in PB3) to match DQE1 Limited output
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ffc060U) | 0x00080000U;
+    avi0 = (avi0 & ~0x00ffc060U) | 0x00040000U;
     writel_raw(avi0, base + 0xc40);
 
     // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot (0x5D84): explicit EOTF=0 (SDR) so OLED TVs cleanly exit HDR

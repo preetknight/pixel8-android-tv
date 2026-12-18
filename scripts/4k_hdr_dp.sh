@@ -53,7 +53,7 @@ cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
 cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
 cmd window user-rotation -d 0 lock 1 2>/dev/null
 
-# 5. Tag initial SDR desktop as RGB Full Range (Q=2)
+# 5. Tag initial SDR desktop as RGB Limited Range (Q=1) via Tensor G3 DQE1 hardware matrix
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
     insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
 fi
