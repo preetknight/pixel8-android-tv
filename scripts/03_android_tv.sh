@@ -73,9 +73,12 @@ pm disable com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdate
 svc power stayon true
 settings put system screen_off_timeout 2147483647
 
-# 10. TV Box Power & Battery Optimizations
-# - Limit charge to 80% to protect battery 24/7
-settings put secure charge_optimization_mode 1
+# 10. TV Box Power & True Hardware Bypass Charging (max77759 CHG_CNFG_00=4)
+# - Hold battery at 55-60% (~3.9V ideal Li-ion storage voltage): above 60% safely drains to 60%,
+#   at 60% switches max77759 to BUCK_ON / CHGR_ON=0 (0 mA battery idle, 100% direct USB-C PD power)
+settings put secure charge_optimization_mode 0
+echo 55 > /sys/devices/platform/google,charger/charge_start_level 2>/dev/null
+echo 60 > /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null
 # - Zero internal screen brightness to reduce heat & power draw
 settings put system screen_brightness_mode 0
 settings put system screen_brightness 0
@@ -124,6 +127,12 @@ while true; do
             kill "$p" 2>/dev/null
         done
         nohup app_process -Djava.class.path=/data/adb/kiosk/hide_statusbar.dex /system/bin HideStatusBar >/data/local/tmp/hide_sb.log 2>&1 </dev/null &
+    fi
+
+    # Self-healing 55-60% true hardware bypass charging (in case Device Health Services resets charge_stop_level)
+    if [ "$(cat /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null)" != "60" ]; then
+        echo 55 > /sys/devices/platform/google,charger/charge_start_level 2>/dev/null
+        echo 60 > /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null
     fi
 
     # Self-healing USB-C PD charging: fixes Pixel 8 max77759 FRS bug where replugging HDMI+PD leaves online=0
