@@ -218,8 +218,10 @@ public final class BleIrProgrammer {
         private void sendRingCommand(BluetoothGatt gatt) {
             if (fmrChar == null) return;
             int sec = Math.max(0, Math.min(300, durationSec));
-            byte[] payload = new byte[]{ 0x00, (byte) ((sec >> 8) & 0xFF), (byte) (sec & 0xFF) };
-            Log.i(TAG, "FMR writing duration=" + sec + "s");
+            // Google 18030002 FMR protocol encodes duration in 0.1s (100ms) units (0x012C = 300 = 30.0s)
+            int ticks = sec * 10;
+            byte[] payload = new byte[]{ 0x00, (byte) ((ticks >> 8) & 0xFF), (byte) (ticks & 0xFF) };
+            Log.i(TAG, "FMR writing duration=" + sec + "s (ticks=" + ticks + ")");
             try {
                 int r = gatt.writeCharacteristic(fmrChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
                 if (r != BluetoothStatusCodes.SUCCESS) {
