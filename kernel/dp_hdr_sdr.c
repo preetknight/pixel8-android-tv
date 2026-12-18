@@ -76,12 +76,24 @@ int init_module(void) {
     writel_raw(0x00565420U, base + 0xc74);
     writel_raw(0x00000001U, base + 0xc78);
 
-    // 2. Clear BT.2020 colorimetry bits and set RGB Limited Range (Q=1 -> 0x04 in PB3) to match DQE1 Limited output
-    u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ffc060U) | 0x00040000U;
-    writel_raw(avi0, base + 0xc40);
+    // 2. Send genuine DP 1.4 InfoFrame SDP v1.3 AVI (0x82) via 0x5CC0..0x5CE8 (BT.709 RGB + Q=1 Limited, matching DQE1 Limited output)
+    u32 orig_avi = readl_raw(base + 0xc40);
+    u32 pb1 = orig_avi & 0x9fU;
+    u32 vic = (orig_avi >> 24) & 0xffU;
+    if (!pb1) pb1 = 0x12U;
+    writel_raw(0U, base + 0xc0c);
+    writel_raw(0x4c1b8200U, base + 0xce4);
+    writel_raw(0x6ed7f500U, base + 0xce8);
+    writel_raw(0x02U | (0x0dU << 8) | (pb1 << 16) | (0xa8U << 24), base + 0xcc0); /* PB2=0xA8: C=2 (BT.709), M=2 (16:9), R=8 */
+    writel_raw(0x04U | (vic << 8), base + 0xcc4);                               /* PB3=0x04: EC=0, Q=1 (Limited); PB4=VIC */
+    writel_raw(0U, base + 0xcc8);
+    writel_raw(0U, base + 0xccc);
+    writel_raw(0U, base + 0xcd0);
+    writel_raw(0U, base + 0xcd4);
+    writel_raw(0U, base + 0xcd8);
+    writel_raw(0U, base + 0xcdc);
 
-    // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot (0x5D84): explicit EOTF=0 (SDR) so OLED TVs cleanly exit HDR
+    // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot #1 (0x5D84): explicit EOTF=0 (SDR) so OLED TVs cleanly exit HDR
     writel_raw(0x4c1d8700U, base + 0xd84);
     writel_raw(0x6ea62d00U, base + 0xd88);
     writel_raw(0x00001a01U, base + 0xd8c);
@@ -93,13 +105,12 @@ int init_module(void) {
     writel_raw(0x00000000U, base + 0xda4);
     writel_raw(0x00000000U, base + 0xda8);
 
-    writel_raw(readl_raw(base + 0xc04) | 0x45U, base + 0xc04);
-    writel_raw((readl_raw(base + 0xc08) & ~0x10U) | 0x45U, base + 0xc08);
+    // Update & send SPD (bit 0), SDP v1.3 AVI (bit 5), SDP v1.3 DRM (bit 6); disable legacy v1.2 AVI (bit 2) & legacy HDR (bit 4)
+    writel_raw(readl_raw(base + 0xc04) | 0x61U, base + 0xc04);
+    writel_raw((readl_raw(base + 0xc08) & ~0x14U) | 0x61U, base + 0xc08);
 
-    _printk("dp_hdr_sdr: sent full 26B SDR DRM(0x87, EOTF=0) via 0x5d84 + standard AVI! 5400=%08x 5d84=%08x avi0=%08x\n",
-            readl_raw(base + 0x400),
-            readl_raw(base + 0xd84),
-            readl_raw(base + 0xc40));
+    _printk("dp_hdr_sdr: 26B SDR + v1.3 BT709 AVI d0=%08x d1=%08x 5c08=%08x\n",
+            readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));
 
     iounmap((void *)base);
     return -1;
