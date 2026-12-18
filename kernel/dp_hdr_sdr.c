@@ -24,16 +24,16 @@ static inline void apply_dqe1_sdr_limited(u32 dp_ctrl) {
     if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
         /* Tensor G3 DQE1 pipeline order: GAMMA_MATRIX (0x1400) -> DEGAMMA (0x1800) -> REGAMMA0 (0x2400) -> DISP_DITHER.
          * In ColorMode::SRGB (7), HWC enables DEGAMMA (0x1800=1) with an sRGB_EOTF^(1/2.2) LUT:
-         *   DX=28 (0x1C) -> DY=254/4095 (15.82/255 = pure OLED black, 63.45/1023 @ 10b),
-         *   DX=946       -> DY=3774/4095 (235.0/255), DX=943 -> DY=3763/4095 (940.0/1023).
+         *   8-bit (bpc=1):  k=1838 (0x72E), o=27 (0x1B) -> DX=27 => 15.38/255 (dead OLED OFF + dither margin), step 1 => 16.32/255, 255 => 235.0
+         *   10-bit (bpc=2): k=1830 (0x726), o=28 (0x1C) -> DX=28 => 63.45/1023 (dead OLED OFF + dither margin), step 1 => 64.20/1023, 1023 => 940.0
          * Pre-compensating GAMMA_MATRIX before DEGAMMA gives exact 16..235 / 64..940 without fighting HWC!
          * If DEGAMMA is off (0), fall back to direct linear Limited Range (k=1759/1754, o=63/64).
          */
         u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
         u32 deg_on = readl_raw(dqe1 + 0x1800) & 1U;
-        u32 kv     = deg_on ? (is10 ? 0x00000726U : 0x0000072CU)
+        u32 kv     = deg_on ? (is10 ? 0x00000726U : 0x0000072EU)
                             : (is10 ? 0x000006DAU : 0x000006DFU);
-        u32 ov     = deg_on ? 0x0000001CU
+        u32 ov     = deg_on ? (is10 ? 0x0000001CU : 0x0000001BU)
                             : (is10 ? 0x00000040U : 0x0000003FU);
         u32 ov0    = (ov << 16) | ov;
         if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
