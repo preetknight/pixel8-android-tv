@@ -18,6 +18,34 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
+static inline void apply_dqe1_limited(u32 dp_ctrl) {
+    volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
+    volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
+    if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
+        /* Tensor G3 DQE1 GAMMA_MATRIX (+0x800 => 0x1400):
+         * 8-bit DP (bpc=1): K=1759 (219/255*2048), O=63 -> exact 16..235 with DISP_DITHER (zero OLED bar glow, zero crush)
+         * 10-bit DP (bpc=2): K=1754 (876/1023*2048), O=64 -> exact 64..940 native 10-bit Limited Range
+         */
+        u32 is10 = (((dp_ctrl >> 4) & 0x7U) == 2U);
+        u32 kv = is10 ? 0x000006DAU : 0x000006DFU;
+        u32 ov = is10 ? 0x00000040U : 0x0000003FU;
+        u32 ov0 = (ov << 16) | ov;
+        if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
+            writel_raw(kv,  dqe1 + 0x1404);
+            writel_raw(0U,  dqe1 + 0x1408);
+            writel_raw(kv,  dqe1 + 0x140C);
+            writel_raw(0U,  dqe1 + 0x1410);
+            writel_raw(kv,  dqe1 + 0x1414);
+            writel_raw(ov0, dqe1 + 0x1418);
+            writel_raw(ov,  dqe1 + 0x141C);
+            writel_raw(1U,  dqe1 + 0x1400);
+            writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
+        }
+    }
+    if (dqe1) iounmap((void *)dqe1);
+    if (decon1) iounmap((void *)decon1);
+}
+
 __asm__(
     ".section .text.init_fn,\"ax\",@progbits\n"
     ".align 2\n"
@@ -27,6 +55,9 @@ __attribute__((section(".text.init_fn")))
 int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
+
+    // 0. Ensure Tensor G3 DQE1 hardware GAMMA_MATRIX maps Full -> Limited (matches LG/TV Video Range Auto!)
+    apply_dqe1_limited(readl_raw(base + 0x400));
 
     // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
     u32 pkt = readl_raw(base + 0xc10);
@@ -39,9 +70,9 @@ int init_module(void) {
     writel_raw(0x00565420U, base + 0xc74);
     writel_raw(0x00000001U, base + 0xc78);
 
-    // 2. Clear BT.2020 colorimetry bits and set RGB Full Range (Q=2 -> 0x08 in PB3)
+    // 2. Clear BT.2020 colorimetry bits and set RGB Limited Range (Q=1 -> 0x04 in PB3)
     u32 avi0 = readl_raw(base + 0xc40);
-    avi0 = (avi0 & ~0x00ffc060U) | 0x00080000U;
+    avi0 = (avi0 & ~0x00ffc060U) | 0x00040000U;
     writel_raw(avi0, base + 0xc40);
 
     // 3. Tensor G3 32-byte DP 1.4a InfoFrame SDP v1.3 slot (0x5D84): HB=00,87,1D,4C + RS(4,2) parity 00,2D,A6,6E

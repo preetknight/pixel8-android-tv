@@ -31,6 +31,11 @@ cmd overlay disable com.android.internal.systemui.navbar.threebutton
 cmd overlay enable com.android.internal.systemui.navbar.gestural
 settings put secure navigation_bar_gesture_hint 0
 cmd overlay enable com.android.internal.display.cutout.emulation.noCutout
+# Disable Android Phone's default #1FFFFFFF white/grey D-pad focus veil on fullscreen SurfaceViews (e.g. SDL2/Nuviofy)
+if ! cmd overlay list android 2>/dev/null | grep -q "\[x\] com.android.shell:NoFocusGrey"; then
+    cmd overlay fabricate --target android --name NoFocusGrey android:color/ripple_material_dark 0x1c 0x00000000 >/dev/null 2>&1
+    cmd overlay enable com.android.shell:NoFocusGrey >/dev/null 2>&1
+fi
 settings put global policy_control immersive.status=*
 
 # 7. Android TV Keyboard (LeanKeyboard)

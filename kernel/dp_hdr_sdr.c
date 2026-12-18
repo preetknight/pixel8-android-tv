@@ -18,6 +18,20 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
+static inline void disable_dqe1_gamma_matrix(void) {
+    volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
+    volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
+    if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
+        /* SDR RGB uses native Full Range (0..255); bypass Tensor G3 DQE1 GAMMA_MATRIX on HDR -> SDR exit */
+        if (readl_raw(dqe1 + 0x1400) != 0U) {
+            writel_raw(0U, dqe1 + 0x1400);
+            writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
+        }
+    }
+    if (dqe1) iounmap((void *)dqe1);
+    if (decon1) iounmap((void *)decon1);
+}
+
 __asm__(
     ".section .text.init_fn,\"ax\",@progbits\n"
     ".align 2\n"
@@ -27,6 +41,9 @@ __attribute__((section(".text.init_fn")))
 int init_module(void) {
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
+
+    // 0. Bypass Tensor G3 DQE1 GAMMA_MATRIX so SDR outputs native bit-exact Full Range (0..255)
+    disable_dqe1_gamma_matrix();
 
     // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
     u32 pkt = readl_raw(base + 0xc10);

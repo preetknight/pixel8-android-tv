@@ -75,7 +75,7 @@ public class Set4KHDR {
                     Field allowGroupField = specsCls.getDeclaredField("allowGroupSwitching");
                     defaultModeField.setInt(specs, targetMode);
                     tokenField.set(specs, token);
-                    allowGroupField.setBoolean(specs, true);
+                    allowGroupField.setBoolean(specs, false);
 
                     Object specsArray = Array.newInstance(specsCls, 1);
                     Array.set(specsArray, 0, specs);

@@ -196,9 +196,13 @@ logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I Me
             ) &
             ;;
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(7)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(9)"*)
-            M_RX=0; M_RY=0; M_GX=0; M_GY=0; M_BX=0; M_BY=0; M_WX=0; M_WY=0
-            M_MAXL=0; M_MINL=0; M_CLL=0; M_FALL=0
-            set_state sdr &
+            (
+                # Debounce 250ms: ignore 1-frame SDR glitches when players (e.g. Nuviofy RecriaHdr) recreate HDR SurfaceView
+                sleep 0.25
+                if ! is_pq_active; then
+                    set_state sdr
+                fi
+            ) &
             ;;
         *"color-transfer = 6"*|*"changing to: 'manual [ hdr ]'"*)
             (

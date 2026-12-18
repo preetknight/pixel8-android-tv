@@ -93,15 +93,17 @@ public class Keep4KHDR {
                             int targetMode = findBestModeId(dynInfo);
                             Field activeModeField = dynInfo.getClass().getDeclaredField("activeDisplayModeId");
                             int activeMode = activeModeField.getInt(dynInfo);
-                            if (activeMode != targetMode) {
-                                Object specs = getSpecs.invoke(null, token);
+                            Object specs = getSpecs.invoke(null, token);
+                            int curDefaultMode = defaultModeField.getInt(specs);
+                            boolean curAllowGroup = allowGroupField.getBoolean(specs);
+                            if (activeMode != targetMode || curDefaultMode != targetMode || curAllowGroup) {
                                 defaultModeField.setInt(specs, targetMode);
                                 tokenField.set(specs, token);
-                                allowGroupField.setBoolean(specs, true);
+                                allowGroupField.setBoolean(specs, false);
                                 Object specsArray = Array.newInstance(specsCls, 1);
                                 Array.set(specsArray, 0, specs);
                                 setSpecs.invoke(null, token, specsArray);
-                                System.out.println("Restored best mode " + targetMode + " on display " + id);
+                                System.out.println("Locked best mode " + targetMode + " (allowGroupSwitching=false) on display " + id);
                             }
                         }
                     }
