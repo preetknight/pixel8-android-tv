@@ -1,5 +1,6 @@
 #!/system/bin/sh
 
+if [ "$1" != "--watch" ]; then
 # 1. Wait for system boot completed
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 1
@@ -70,8 +71,13 @@ device_config override systemui com.android.systemui.enable_compose_external_dis
 device_config override lse_desktop_experience com.android.window.flags.enable_app_restart_after_update false 2>/dev/null
 pm disable com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdateActivity >/dev/null 2>&1
 
-svc power stayon true
-settings put system screen_off_timeout 2147483647
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ]; then
+    svc power stayon true
+    settings put system screen_off_timeout 2147483647
+else
+    svc power stayon false
+    settings put system screen_off_timeout 30000
+fi
 
 # 10. TV Box Power & True Hardware Bypass Charging (max77759 CHG_CNFG_00=4)
 # - Hold battery at 55-60% (~3.9V ideal Li-ion storage voltage): above 60% safely drains to 60%,
@@ -91,6 +97,7 @@ rmmod goodix_brl_touch 2>/dev/null
 if [ -e /sys/bus/platform/drivers/goodix_ts/goodix_ts.0 ]; then
     echo -n goodix_ts.0 > /sys/bus/platform/drivers/goodix_ts/unbind 2>/dev/null
 fi
+fi
 
 # 13. Background watcher daemon:
 # - Auto-enables connected external display
@@ -98,7 +105,23 @@ fi
 # - Auto-heals HideStatusBar if system_server or SystemUI ever restarts
 # - Auto-heals USB-C PD charging if Pixel 8 max77759 FRS hotplug bug leaves sink_enabled=N
 # - Permanently ensures touchscreen remains dead and unloaded
+# - Auto-switches screen timeout: never-sleep while HDMI TV connected, 30s auto-sleep when unplugged
+LAST_HPD=""
 while true; do
+    # Dynamic screen timeout: keep TV awake 24/7 while HDMI connected (hpd=1);
+    # drop to 30s auto-sleep when unplugged (hpd=0) so accidental wakes never stay on overnight!
+    CUR_HPD="$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)"
+    if [ "$CUR_HPD" != "$LAST_HPD" ]; then
+        LAST_HPD="$CUR_HPD"
+        if [ "$CUR_HPD" = "1" ]; then
+            svc power stayon true 2>/dev/null
+            settings put system screen_off_timeout 2147483647 2>/dev/null
+        else
+            svc power stayon false 2>/dev/null
+            settings put system screen_off_timeout 30000 2>/dev/null
+        fi
+    fi
+
     # Keep touchscreen completely unloaded
     rmmod goodix_brl_touch 2>/dev/null
     if [ -e /sys/bus/platform/drivers/goodix_ts/goodix_ts.0 ]; then
