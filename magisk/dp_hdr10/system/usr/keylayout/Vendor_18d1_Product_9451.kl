@@ -1,7 +1,7 @@
 # Google TV Streamer Remote — Star (MACRO_1), YouTube (BUTTON_3), Netflix (BUTTON_4)
 # intentionally unmapped here so tv_mouse handles them cleanly without leaking stray keys to apps.
-# WAKE removed from DPAD_CENTER / BACK / HOME so brushing remote buttons while Pixel 8 is
-# unplugged never wakes the phone screen overnight (HDMI TV stays awake 24/7 via stayon).
+# WAKE removed from DPAD_CENTER / BACK to avoid accidental wakes; kept on HOME & POWER as a
+# reliable manual wake safety net (30s unplugged auto-sleep prevents overnight screen-on drain).
 key 116   POWER         WAKE
 key 217   ASSIST
 
@@ -12,7 +12,7 @@ key 106   DPAD_RIGHT
 key 353   DPAD_CENTER
 
 key 158   BACK
-key 172   HOME
+key 172   HOME          WAKE
 
 key 113   VOLUME_MUTE
 key 114   VOLUME_DOWN
