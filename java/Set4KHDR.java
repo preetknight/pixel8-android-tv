@@ -1,7 +1,55 @@
+import java.io.*;
 import java.lang.reflect.*;
 
 public class Set4KHDR {
     static final long INTERNAL_ID = 4619827078044484352L;
+
+    /* Parse connected TV's real CTA-861.3 HDR Static Metadata block from DRM EDID:
+     * returns bitmask: bit 0 = HDR10 PQ (EOTF bit 2), bit 1 = HLG (EOTF bit 3), 0 = SDR-only TV.
+     */
+    static int readEdidHdrMask() {
+        try {
+            File f = new File("/sys/class/drm/card0-DP-1/edid");
+            if (!f.exists()) return 3;
+            byte[] edid = new byte[512];
+            int n;
+            try (FileInputStream fis = new FileInputStream(f)) {
+                n = fis.read(edid);
+            }
+            if (n < 128) return 3; // EDID not populated yet -> safe default
+            int mask = 0;
+            int blocks = n / 128;
+            for (int blk = 1; blk < blocks; blk++) {
+                int base = blk * 128;
+                if ((edid[base] & 0xFF) != 0x02) continue; // CTA-861 Extension Block
+                int dtdOff = edid[base + 2] & 0xFF;
+                if (dtdOff < 4 || dtdOff > 127) dtdOff = 127;
+                int pos = 4;
+                while (pos < dtdOff) {
+                    int hdr = edid[base + pos] & 0xFF;
+                    int tag = (hdr >> 5) & 7;
+                    int len = hdr & 0x1F;
+                    if (pos + 1 + len > dtdOff) break;
+                    if (tag == 7 && len >= 3 && (edid[base + pos + 1] & 0xFF) == 0x06) {
+                        int eotf = edid[base + pos + 2] & 0xFF;
+                        if ((eotf & 0x04) != 0) mask |= 1; // SMPTE ST 2084 (HDR10 PQ)
+                        if ((eotf & 0x08) != 0) mask |= 2; // Hybrid Log-Gamma (HLG)
+                    }
+                    pos += 1 + len;
+                }
+            }
+            return mask;
+        } catch (Throwable t) {
+            return 3;
+        }
+    }
+
+    static int[] hdrTypesForMask(int mask) {
+        if (mask == 3) return new int[]{1, 2, 3, 4}; // HDR10 + HLG TV (keep DV/HDR10+ for HDR10 base-layer fallback)
+        if (mask == 1) return new int[]{1, 2, 4};    // HDR10-only TV
+        if (mask == 2) return new int[]{3};          // HLG-only TV
+        return new int[]{};                          // SDR-only TV (1080p/4K non-HDR -> automatic HDR->SDR tone-mapping!)
+    }
 
     static int findBestModeId(Object dynInfo) {
         try {
@@ -60,10 +108,14 @@ public class Set4KHDR {
             Method overrideHdr = dc.getDeclaredMethod("overrideHdrTypes", ibinderCls, int[].class);
             Method getDynInfo = sc.getDeclaredMethod("getDynamicDisplayInfo", long.class);
 
+            int edidHdrMask = readEdidHdrMask();
+            int[] hdrTypes = hdrTypesForMask(edidHdrMask);
+            System.out.println("EDID HDR mask=" + edidHdrMask + " (PQ=" + ((edidHdrMask & 1) != 0) + ", HLG=" + ((edidHdrMask & 2) != 0) + ")");
+
             for (long id : ids) {
                 if (id != INTERNAL_ID) {
                     Object token = getToken.invoke(null, id);
-                    overrideHdr.invoke(null, token, new int[]{1, 2, 3, 4});
+                    overrideHdr.invoke(null, token, hdrTypes);
                     Thread.sleep(1000);
 
                     Object dynInfo = getDynInfo.invoke(null, id);

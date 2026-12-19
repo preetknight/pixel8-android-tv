@@ -1,4 +1,10 @@
 #!/system/bin/sh
+# 0. Auto-detect connected TV's real EDID HDR capabilities (0=SDR-only, 1=HDR10, 2=HLG, 3=HDR10+HLG)
+#    BEFORE HWC/SurfaceFlinger sync so non-HDR 1080p TVs automatically get HDR->SDR tone-mapping!
+if [ -x /data/local/tmp/auto_hdr ]; then
+    /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
+fi
+
 # 1. Immediately at late_start (after Magisk magic-mount), ensure vendor.hwcomposer-3
 #    is running the Magisk-mounted dp_hdr10 libexynosdisplay.so BEFORE zygote/system_server
 #    finishes booting — prevents stale 1080p DisplayManager / layerStack=-1 black screens!
@@ -41,7 +47,10 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     sleep 3
 fi
 
-# 4. Lock 4K 59.94Hz (cinema cadence) and configure 16:9 4K mirrored layout
+# 4. Sync TV EDID HDR mask & lock best resolution (4K@59.94Hz on 4K TV / 1080p on Full HD TV)
+if [ -x /data/local/tmp/auto_hdr ]; then
+    /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
+fi
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1

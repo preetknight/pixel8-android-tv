@@ -391,6 +391,7 @@ static int g_state;
 static int g_curt;
 static s64 g_curt_due_ms;
 static s64 g_hdr_enter_until_ms;
+static int g_edid_hdr_mask; /* bit 0 = HDR10 PQ, bit 1 = HLG, 0 = SDR-only TV */
 
 static s64 g_enter_ms;
 static s64 g_exit_ms;
@@ -536,8 +537,108 @@ static void reset_meta(void) {
     g_last_w_valid = 0;
 }
 
+/* Parse connected TV's real CTA-861.3 HDR Static Metadata from DRM EDID.
+ * Returns -1 if EDID unreadable (<128 bytes), else bitmask:
+ *   bit 0 (1) = HDR10 PQ (EOTF bit 2)
+ *   bit 1 (2) = HLG      (EOTF bit 3)
+ *   0         = SDR-only TV (e.g. normal 1080p Full HD TV -> automatic HDR->SDR tone-mapping!)
+ */
+static int read_edid_hdr_mask(void) {
+    u8 edid[512];
+    s64 fd = sys4(SYS_openat, (u64)AT_FDCWD, (u64)"/sys/class/drm/card0-DP-1/edid", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    s64 n = sys3(SYS_read, (u64)fd, (u64)edid, sizeof(edid));
+    sys1(SYS_close, (u64)fd);
+    if (n < 128) return -1;
+
+    int mask = 0;
+    s64 blocks = n / 128;
+    for (s64 blk = 1; blk < blocks; blk++) {
+        const u8 *b = edid + blk * 128;
+        if (b[0] != 0x02U) continue; /* CTA-861 Extension Block */
+        u32 dtd_off = b[2];
+        if (dtd_off < 4U || dtd_off > 127U) dtd_off = 127U;
+        u32 pos = 4U;
+        while (pos < dtd_off) {
+            u32 hdr = b[pos];
+            u32 tag = (hdr >> 5) & 7U;
+            u32 len = hdr & 0x1FU;
+            if (pos + 1U + len > dtd_off) break;
+            if (tag == 7U && len >= 3U && b[pos + 1U] == 0x06U) {
+                u32 eotf = b[pos + 2U];
+                if (eotf & 0x04U) mask |= 1; /* SMPTE ST 2084 (HDR10 PQ) */
+                if (eotf & 0x08U) mask |= 2; /* Hybrid Log-Gamma (HLG) */
+            }
+            pos += 1U + len;
+        }
+    }
+    return mask;
+}
+
+static void run_cmd_wait(char *const argv[], char *const envp[]) {
+    s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (pid == 0) {
+        s64 dn = sys4(SYS_openat, (u64)AT_FDCWD, (u64)"/dev/null", O_WRONLY, 0);
+        if (dn >= 0) {
+            sys3(SYS_dup3, (u64)dn, 1, 0);
+            sys3(SYS_dup3, (u64)dn, 2, 0);
+            sys1(SYS_close, (u64)dn);
+        }
+        sys3(SYS_execve, (u64)argv[0], (u64)argv, (u64)envp);
+        sys1(SYS_exit, 127);
+    }
+    if (pid > 0) {
+        s32 st = 0;
+        sys4(SYS_wait4, (u64)pid, (u64)&st, 0, 0);
+    }
+}
+
+static void set_dp_hdr_mask_prop(int mask) {
+    char val[2];
+    val[0] = (char)('0' + (mask & 3));
+    val[1] = '\0';
+    char *argv[] = { "/system/bin/setprop", "vendor.display.dp_hdr_mask", val, (char *)0 };
+    run_cmd_wait(argv, g_envp);
+}
+
+static void run_set4k_reconfig(void) {
+    char *argv[] = { "/system/bin/app_process", "/system/bin", "Set4KHDR", (char *)0 };
+    char *envp[] = {
+        "PATH=/system/bin:/vendor/bin",
+        "BOOTCLASSPATH=/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex",
+        "LD_LIBRARY_PATH=/system/lib64:/apex/com.android.adbd/lib64",
+        (char *)0
+    };
+    run_cmd_wait(argv, envp);
+}
+
+static void sync_edid_hdr_mask(int allow_hotplug_bounce) {
+    int m = read_edid_hdr_mask();
+    if (m < 0) return;
+    int prev = g_edid_hdr_mask;
+    g_edid_hdr_mask = m;
+    set_dp_hdr_mask_prop(m);
+
+    if (allow_hotplug_bounce && prev >= 0 && m != prev) {
+        /* Switched between HDR TV and SDR-only TV without rebooting:
+         * bounce HPD once so SurfaceFlinger re-queries HWC getColorModes/getHdrCapabilities
+         * for the newly attached TV's real EDID capabilities, then re-lock mode + HDR types!
+         */
+        write_sysfs("/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd", "0");
+        sleep_ms(700);
+        write_sysfs("/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd", "1");
+        sleep_ms(2200);
+        run_set4k_reconfig();
+        apply_sdr(0, 0);
+        set_state_file(ST_SDR);
+        g_curt = CURT_NONE;
+        g_curt_due_ms = 0;
+    }
+}
+
 /* Transition helpers */
 static void start_to_pq(s64 now) {
+    if (!(g_edid_hdr_mask & 1)) return;
     load_cfg();
     g_hdr_probe_left = 0;
     g_hlg_probe_pending = 0;
@@ -574,6 +675,7 @@ static void start_to_pq(s64 now) {
 }
 
 static void start_to_hlg(s64 now) {
+    if (!(g_edid_hdr_mask & 2)) return;
     load_cfg();
     g_hdr_probe_left = 0;
     g_hlg_probe_pending = 0;
@@ -628,6 +730,11 @@ static void commit_to_sdr(s64 now, int with_curtain) {
  * and dispatch the exact matching HDR10 PQ (EOTF=2) or HLG (EOTF=3) module with zero false packets!
  */
 static void on_mode_native(s64 now) {
+    if (g_edid_hdr_mask == 0) {
+        /* SDR-only TV connected: never enter HDR InfoFrame mode */
+        if (g_state != ST_SDR || g_curt != CURT_NONE) commit_to_sdr(now_ms(), 0);
+        return;
+    }
     load_cfg();
     int pre_muted = 0;
     if ((g_state == ST_SDR || g_curt == CURT_TO_SDR) && g_enter_ms > 0) {
@@ -908,15 +1015,16 @@ static void tick_timers(s64 now) {
         }
     }
 
-    /* 4. Hotplug / dp_enable self-heal */
+    /* 4. Hotplug / dp_enable self-heal (includes live TV-swap EDID HDR auto-detection!) */
     if (g_hotplug_due_ms > 0 && now >= g_hotplug_due_ms) {
         g_hotplug_due_ms = 0;
         if (dp_link_up() && g_curt == CURT_NONE) {
+            sync_edid_hdr_mask(1);
             int sf = get_sf_hdr_mode();
-            if (sf == ST_PQ) {
+            if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
                 apply_pq(0, 0);
                 set_state_file(ST_PQ);
-            } else if (sf == ST_HLG) {
+            } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
                 apply_hlg(0, 0);
                 set_state_file(ST_HLG);
             } else {
@@ -934,11 +1042,11 @@ static void tick_timers(s64 now) {
         } else if (g_was_down) {
             g_was_down = 0;
             g_hotplug_due_ms = now + 1000;
-        } else if (g_state == ST_SDR && g_curt == CURT_NONE) {
+        } else if (g_state == ST_SDR && g_curt == CURT_NONE && g_edid_hdr_mask != 0) {
             int sf = get_sf_hdr_mode();
-            if (sf == ST_PQ) {
+            if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
                 start_to_pq(now);
-            } else if (sf == ST_HLG) {
+            } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
                 start_to_hlg(now);
             }
         }
@@ -958,17 +1066,34 @@ static s64 next_timeout_ms(s64 now) {
     return diff;
 }
 
-__attribute__((section(".text.entry")))
-void _start(void) {
-    load_cfg();
+__attribute__((used))
+static void c_main(u64 *sp) {
+    u64 argc = sp[0];
+    char **argv = (char **)(sp + 1);
 
-    /* Sync initial display state cleanly (no curtain on daemon startup) */
+    /* Fast one-shot boot helper: `auto_hdr --sync-edid` parses TV EDID & sets vendor.display.dp_hdr_mask */
+    if (argc >= 2 && argv[1] && str_find(argv[1], "--sync-edid")) {
+        int m = read_edid_hdr_mask();
+        if (m < 0) m = 3;
+        set_dp_hdr_mask_prop(m);
+        char out[18] = "edid_hdr_mask=0\n";
+        out[14] = (char)('0' + (m & 3));
+        sys3(SYS_write, 1, (u64)out, 16);
+        sys1(SYS_exit, 0);
+    }
+
+    load_cfg();
+    g_edid_hdr_mask = -1;
+
+    /* Sync initial display state & TV EDID HDR capability cleanly (no curtain on daemon startup) */
     if (dp_link_up()) {
+        sync_edid_hdr_mask(0);
+        if (g_edid_hdr_mask < 0) g_edid_hdr_mask = 3;
         int sf = get_sf_hdr_mode();
-        if (sf == ST_PQ) {
+        if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
             apply_pq(0, 0);
             set_state_file(ST_PQ);
-        } else if (sf == ST_HLG) {
+        } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
             apply_hlg(0, 0);
             set_state_file(ST_HLG);
         } else {
@@ -976,6 +1101,7 @@ void _start(void) {
             set_state_file(ST_SDR);
         }
     } else {
+        g_edid_hdr_mask = 3;
         g_was_down = 1;
         set_state_file(ST_SDR);
     }
@@ -1068,4 +1194,9 @@ void _start(void) {
             }
         }
     }
+}
+
+__attribute__((section(".text.entry"), naked))
+void _start(void) {
+    __asm__ volatile("mov x0, sp\nb c_main\n");
 }
