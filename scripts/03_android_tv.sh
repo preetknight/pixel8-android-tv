@@ -71,7 +71,8 @@ device_config override systemui com.android.systemui.enable_compose_external_dis
 device_config override lse_desktop_experience com.android.window.flags.enable_app_restart_after_update false 2>/dev/null
 pm disable com.android.systemui/com.android.wm.shell.packageupdate.PackageUpdateActivity >/dev/null 2>&1
 
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ]; then
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/class/power_supply/tcpm-source-psy-i2c-max77759tcpc/online 2>/dev/null)" = "1" ]; then
     svc power stayon true
     settings put system screen_off_timeout 2147483647
 else
@@ -105,17 +106,26 @@ fi
 # - Auto-heals HideStatusBar if system_server or SystemUI ever restarts
 # - Auto-heals USB-C PD charging if Pixel 8 max77759 FRS hotplug bug leaves sink_enabled=N
 # - Permanently ensures touchscreen remains dead and unloaded
-# - Auto-switches screen timeout: never-sleep while HDMI TV connected, 30s auto-sleep when unplugged
-LAST_HPD=""
+# - Auto-switches screen timeout: never-sleep while HDMI TV + wall PD active, 30s auto-sleep when TV or power socket is off; auto-wakes on TV power-on
+LAST_TV_AWAKE=""
 while true; do
-    # Dynamic screen timeout: keep TV awake 24/7 while HDMI connected (hpd=1);
-    # drop to 30s auto-sleep when unplugged (hpd=0) so accidental wakes never stay on overnight!
-    CUR_HPD="$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)"
-    if [ "$CUR_HPD" != "$LAST_HPD" ]; then
-        LAST_HPD="$CUR_HPD"
-        if [ "$CUR_HPD" = "1" ]; then
+    # Dynamic screen timeout: keep TV awake 24/7 only when BOTH HDMI TV (hpd=1) AND wall PD charger (tcpm/online=1) are active;
+    # if TV turns off (hpd=0) OR wall power socket is switched off (tcpm/online=0), drop to 30s auto-sleep so Pixel 8 never stays awake overnight!
+    CUR_TV_AWAKE="0"
+    if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+       [ "$(cat /sys/class/power_supply/tcpm-source-psy-i2c-max77759tcpc/online 2>/dev/null)" = "1" ]; then
+        CUR_TV_AWAKE="1"
+    fi
+    if [ "$CUR_TV_AWAKE" != "$LAST_TV_AWAKE" ]; then
+        PREV_TV_AWAKE="$LAST_TV_AWAKE"
+        LAST_TV_AWAKE="$CUR_TV_AWAKE"
+        if [ "$CUR_TV_AWAKE" = "1" ]; then
             svc power stayon true 2>/dev/null
             settings put system screen_off_timeout 2147483647 2>/dev/null
+            # Auto-wake Pixel 8 when TV turns back ON (hpd 0 -> 1) even if wall charger stayed plugged in
+            if [ "$PREV_TV_AWAKE" = "0" ]; then
+                input keyevent 224 2>/dev/null
+            fi
         else
             svc power stayon false 2>/dev/null
             settings put system screen_off_timeout 30000 2>/dev/null
