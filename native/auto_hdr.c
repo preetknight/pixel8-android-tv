@@ -659,22 +659,25 @@ static void on_mode_native(s64 now) {
 }
 
 static void arm_pre_exit(s64 now) {
+    (void)now;
     if (g_state != ST_PQ && g_state != ST_HLG) return;
     if (g_curt != CURT_NONE) return;
     load_cfg();
     if (g_exit_ms > 0) {
-        apply_sdr(2, 1); /* Fast 5-frame (~66ms) 60fps fade-out to pure OLED black before mode(7) arrives! */
+        apply_sdr(2, 1); /* Crisp 4-frame (~50ms) 60fps fade-out to pure OLED black before mode(7) arrives! */
         g_curt = CURT_PRE_EXIT;
-        g_curt_due_ms = now + 260;
+        /* Heavy 4K remux teardowns can take 300-450ms between removeSession and mode(7); wait 650ms after fade-out! */
+        g_curt_due_ms = now_ms() + 650;
     }
 }
 
 static void on_mode_sdr(s64 now) {
+    (void)now;
     if (g_state == ST_SDR && g_curt == CURT_NONE) return;
 
     if (g_curt == CURT_PRE_EXIT) {
         /* Pre-exit black curtain is ALREADY down! Immediately send EOTF=0 behind black! */
-        commit_to_sdr(now, 1);
+        commit_to_sdr(now_ms(), 1);
         return;
     }
     if (g_curt == CURT_TO_SDR) {
@@ -683,7 +686,7 @@ static void on_mode_sdr(s64 now) {
     if (g_curt == CURT_TO_PQ || g_curt == CURT_TO_HLG) {
         /* Still black during startup; wait 45ms to distinguish RecriaHdr glitch from real abort */
         g_curt = CURT_DEB_SDR;
-        g_curt_due_ms = now + 45;
+        g_curt_due_ms = now_ms() + 45;
         return;
     }
     if (g_curt == CURT_DEB_SDR) {
@@ -694,9 +697,9 @@ static void on_mode_sdr(s64 now) {
     if (g_exit_ms > 0) {
         apply_sdr(2, 0);
         g_curt = CURT_DEB_SDR;
-        g_curt_due_ms = now + 35;
+        g_curt_due_ms = now_ms() + 35;
     } else {
-        commit_to_sdr(now, 0);
+        commit_to_sdr(now_ms(), 0);
     }
 }
 
