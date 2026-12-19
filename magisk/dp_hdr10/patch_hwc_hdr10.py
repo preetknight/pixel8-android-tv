@@ -2,6 +2,7 @@
 """
 Binary patcher for Pixel 8 (shiba) /vendor/lib64/libexynosdisplay.so
 Unlocks true native BT.2020 HDR10 PQ (ColorMode::BT2100_PQ + HAL_HDR_HDR10)
+and BT.2020 HLG (ColorMode::BT2100_HLG + HAL_HDR_HLG)
 on External DisplayPort ONLY (internal display is untouched).
 
 Usage:
@@ -73,7 +74,8 @@ def main() -> None:
     assert bumped, "RX PT_LOAD segment at 0x84000 not found"
 
     # 1. ExynosDisplay::getHdrCapabilities (0xbaa80)
-    # Fall through when external DP updateHdrCapabilities() returns non-zero; report 1 type: HAL_HDR_HDR10 (2)
+    # Fall through when external DP updateHdrCapabilities() returns non-zero;
+    # report 2 types: HAL_HDR_HDR10 (2) and HAL_HDR_HLG (3)
     # Luminance: max=1000.0, maxAvg=1000.0, min=0.005 nits (only when mHdrTypes is empty, i.e. External Display)
     data[0xBAB78:0xBAB84] = (
         (0xD503201F).to_bytes(4, "little")
@@ -92,7 +94,7 @@ def main() -> None:
         movz w8, #0xd70a
         movk w8, #0x3ba3, lsl #16
         str w8, [x21]
-        mov w8, #1
+        mov w8, #2
     1:
         str w8, [x19]
         """
@@ -104,8 +106,8 @@ def main() -> None:
         asm_at(
             """
             cbnz x5, 1f
-            cmp w4, #1
-            b.ne 1f
+            cmp w4, #2
+            b.lo 1f
             movz w8, #0x447a, lsl #16
             str w8, [x23]
             str w8, [x22]
@@ -113,7 +115,11 @@ def main() -> None:
             movk w8, #0x3ba3, lsl #16
             str w8, [x21]
             mov w8, #2
-            str w8, [x20]
+            str w8, [x20, #0]
+            mov w8, #3
+            str w8, [x20, #4]
+            mov w8, #2
+            str w8, [x19]
             nop
         1:
             nop
@@ -122,22 +128,23 @@ def main() -> None:
     )
     c2[-8:-4] = b_insn(0x1B69E0 + len(c2) - 8, 0xBAB60)
     c2[-4:] = b_insn(0x1B69E0 + len(c2) - 4, 0xBABA4)
-    assert 0x1B69E0 + len(c2) <= 0x1B6A20
+    assert 0x1B69E0 + len(c2) <= 0x1B6A30
     data[0x1B69E0 : 0x1B69E0 + len(c2)] = c2
 
-    # 2. gs101::ExynosExternalDisplayModule::getColorModes (0x17c390): expose [NATIVE(0), SRGB(7), DISPLAY_P3(9), BT2100_PQ(11)]
-    data[0x17C394:0x17C398] = b_insn(0x17C394, 0x1B6A20)
+    # 2. gs101::ExynosExternalDisplayModule::getColorModes (0x17c390):
+    #    expose [NATIVE(0), SRGB(7), DISPLAY_P3(9), BT2100_PQ(11), BT2100_HLG(12)]
+    data[0x17C394:0x17C398] = b_insn(0x17C394, 0x1B6A30)
     c3 = asm_at(
         """
         cbz x1, 2f
         cbnz x2, 1f
-        mov w8, #4
+        mov w8, #5
         str w8, [x1]
         mov w0, wzr
         ret
     1:
         ldr w8, [x1]
-        cmp w8, #4
+        cmp w8, #5
         b.lo 2f
         str wzr, [x2, #0]
         mov w8, #7
@@ -146,7 +153,9 @@ def main() -> None:
         str w8, [x2, #8]
         mov w8, #11
         str w8, [x2, #12]
-        mov w8, #4
+        mov w8, #12
+        str w8, [x2, #16]
+        mov w8, #5
         str w8, [x1]
         mov w0, wzr
         ret
@@ -155,16 +164,20 @@ def main() -> None:
         ret
         """
     )
-    assert 0x1B6A20 + len(c3) <= 0x1B6A90
-    data[0x1B6A20 : 0x1B6A20 + len(c3)] = c3
+    assert 0x1B6A30 + len(c3) <= 0x1B6AA0
+    data[0x1B6A30 : 0x1B6A30 + len(c3)] = c3
 
-    # 3. gs101::ExynosExternalDisplayModule::getRenderIntents (0x17c3b0): return [COLORIMETRIC(0)] for BT2100_PQ(11)
-    data[0x17C3B4:0x17C3B8] = b_insn(0x17C3B4, 0x1B6A90)
+    # 3. gs101::ExynosExternalDisplayModule::getRenderIntents (0x17c3b0):
+    #    return [COLORIMETRIC(0)] for BT2100_PQ(11) and BT2100_HLG(12)
+    data[0x17C3B4:0x17C3B8] = b_insn(0x17C3B4, 0x1B6AA0)
     c4 = bytearray(
         asm_at(
             """
             cmp w1, #11
+            b.eq 0f
+            cmp w1, #12
             b.ne 3f
+        0:
             cbz x2, 2f
             cbnz x3, 1f
             mov w8, #1
@@ -190,17 +203,21 @@ def main() -> None:
             """
         )
     )
-    c4[-4:] = b_insn(0x1B6A90 + len(c4) - 4, 0x1B5578)  # ColorManager::getRenderIntents@plt
-    assert 0x1B6A90 + len(c4) <= 0x1B6B00
-    data[0x1B6A90 : 0x1B6A90 + len(c4)] = c4
+    c4[-4:] = b_insn(0x1B6AA0 + len(c4) - 4, 0x1B5578)  # ColorManager::getRenderIntents@plt
+    assert 0x1B6AA0 + len(c4) <= 0x1B6B10
+    data[0x1B6AA0 : 0x1B6AA0 + len(c4)] = c4
 
-    # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent (0x17c3c0): map BT2100_PQ(11) -> NATIVE(0) passthrough
-    data[0x17C3C4:0x17C3C8] = b_insn(0x17C3C4, 0x1B6B00)
+    # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent (0x17c3c0):
+    #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
+    data[0x17C3C4:0x17C3C8] = b_insn(0x17C3C4, 0x1B6B10)
     c5 = bytearray(
         asm_at(
             """
             cmp w1, #11
+            b.eq 0f
+            cmp w1, #12
             b.ne 1f
+        0:
             mov w1, wzr
             mov w2, wzr
         1:
@@ -210,17 +227,21 @@ def main() -> None:
             """
         )
     )
-    c5[-4:] = b_insn(0x1B6B00 + len(c5) - 4, 0x1B5590)  # ColorManager::setColorModeWithRenderIntent@plt
-    assert 0x1B6B00 + len(c5) <= 0x1B6B30
-    data[0x1B6B00 : 0x1B6B00 + len(c5)] = c5
+    c5[-4:] = b_insn(0x1B6B10 + len(c5) - 4, 0x1B5590)  # ColorManager::setColorModeWithRenderIntent@plt
+    assert 0x1B6B10 + len(c5) <= 0x1B6B50
+    data[0x1B6B10 : 0x1B6B10 + len(c5)] = c5
 
-    # 5. gs101::ExynosExternalDisplayModule::setColorMode (0x17c3a0): map BT2100_PQ(11) -> NATIVE(0) passthrough
-    data[0x17C3A4:0x17C3A8] = b_insn(0x17C3A4, 0x1B6B30)
+    # 5. gs101::ExynosExternalDisplayModule::setColorMode (0x17c3a0):
+    #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
+    data[0x17C3A4:0x17C3A8] = b_insn(0x17C3A4, 0x1B6B50)
     c6 = bytearray(
         asm_at(
             """
             cmp w1, #11
+            b.eq 0f
+            cmp w1, #12
             b.ne 1f
+        0:
             mov w1, wzr
         1:
             mov w8, #0xe9d0
@@ -229,9 +250,9 @@ def main() -> None:
             """
         )
     )
-    c6[-4:] = b_insn(0x1B6B30 + len(c6) - 4, 0x1B5560)  # ColorManager::setColorMode@plt
-    assert 0x1B6B30 + len(c6) <= 0x1B6B60
-    data[0x1B6B30 : 0x1B6B30 + len(c6)] = c6
+    c6[-4:] = b_insn(0x1B6B50 + len(c6) - 4, 0x1B5560)  # ColorManager::setColorMode@plt
+    assert 0x1B6B50 + len(c6) <= 0x1B6B90
+    data[0x1B6B50 : 0x1B6B50 + len(c6)] = c6
 
     # 6. ExynosExternalDisplay::getHDRException (0x10bef0): force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10 video stays 1:1 BT2020_PQ while SDR UI/subtitles convert cleanly into BT2020_PQ

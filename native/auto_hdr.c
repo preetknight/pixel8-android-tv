@@ -207,15 +207,24 @@ static void run_ko(const char *path, const char *params) {
     sys1(SYS_close, (u64)fd);
 }
 
-/* Run a command (e.g. dumpsys) and check if stdout contains needle */
+/* Environment for execve(2) */
 static char *const g_envp[] = {
     "PATH=/system/bin:/vendor/bin",
     (char *)0
 };
 
-static int cmd_output_contains(char *const argv[], const char *needle) {
+/* State definitions */
+enum hdr_state {
+    ST_UNKNOWN = 0,
+    ST_SDR     = 1,
+    ST_PQ      = 2,
+    ST_HLG     = 3,
+};
+
+static int get_sf_hdr_mode(void) {
+    char *argv[] = { "/system/bin/dumpsys", "SurfaceFlinger", (char *)0 };
     s32 pfd[2] = { -1, -1 };
-    if (sys2(SYS_pipe2, (u64)pfd, O_CLOEXEC) < 0) return 0;
+    if (sys2(SYS_pipe2, (u64)pfd, O_CLOEXEC) < 0) return ST_SDR;
 
     s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
     if (pid == 0) {
@@ -234,44 +243,38 @@ static int cmd_output_contains(char *const argv[], const char *needle) {
     sys1(SYS_close, (u64)pfd[1]);
     if (pid < 0) {
         sys1(SYS_close, (u64)pfd[0]);
-        return 0;
+        return ST_SDR;
     }
 
     char buf[4096];
     u64 keep = 0;
-    u64 nlen = str_len(needle);
-    int found = 0;
+    const u64 overlap = 64;
+    int mode = ST_SDR;
     while (1) {
         s64 r = sys3(SYS_read, (u64)pfd[0], (u64)(buf + keep), sizeof(buf) - 1 - keep);
         if (r <= 0) break;
         u64 total = keep + (u64)r;
         buf[total] = '\0';
-        if (!found && str_find(buf, needle)) {
-            found = 1;
+        if (str_find(buf, "Current color mode: ColorMode::BT2100_PQ")) {
+            mode = ST_PQ;
             break;
         }
-        if (total > nlen) {
-            keep = nlen;
+        if (str_find(buf, "Current color mode: ColorMode::BT2100_HLG")) {
+            mode = ST_HLG;
+            break;
+        }
+        if (total > overlap) {
+            keep = overlap;
             memcpy(buf, buf + total - keep, keep);
         } else {
             keep = total;
         }
     }
     sys1(SYS_close, (u64)pfd[0]);
-    if (found) sys2(SYS_kill, (u64)pid, SIGKILL);
+    if (mode != ST_SDR) sys2(SYS_kill, (u64)pid, SIGKILL);
     s32 status = 0;
     sys4(SYS_wait4, (u64)pid, (u64)&status, 0, 0);
-    return found;
-}
-
-static int is_pq_active(void) {
-    char *argv[] = { "/system/bin/dumpsys", "SurfaceFlinger", (char *)0 };
-    return cmd_output_contains(argv, "Current color mode: ColorMode::BT2100_PQ");
-}
-
-static int is_tizentube_focused(void) {
-    char *argv[] = { "/system/bin/dumpsys", "window", (char *)0 };
-    return cmd_output_contains(argv, "tizentube.cobalt");
+    return mode;
 }
 
 /* Spawn logcat child returning non-blocking stdout fd (child write end stays blocking!) */
@@ -374,14 +377,6 @@ static void fmt_hex8(char *dst, u32 val) {
     }
 }
 
-/* State definitions */
-enum hdr_state {
-    ST_UNKNOWN = 0,
-    ST_SDR     = 1,
-    ST_PQ      = 2,
-    ST_HLG     = 3,
-};
-
 enum curtain_state {
     CURT_NONE     = 0,
     CURT_PRE_EXIT = 1, /* mute=2 armed early on removeSession/MediaCodec release; awaiting mode(7) */
@@ -396,9 +391,6 @@ static int g_state;
 static int g_curt;
 static s64 g_curt_due_ms;
 static s64 g_hdr_enter_until_ms;
-
-static int g_verify_pq_mode0;
-static s64 g_verify_pq_at_ms;
 
 static s64 g_enter_ms;
 static s64 g_exit_ms;
@@ -428,8 +420,8 @@ static char g_log_buf[8192];
 static u64 g_log_len;
 
 static void load_cfg(void) {
-    g_enter_ms = 550;
-    g_exit_ms  = 650;
+    g_enter_ms = 420;
+    g_exit_ms  = 500;
     char buf[256];
     if (read_small_file("/data/local/tmp/.hdr_cfg", buf, sizeof(buf)) <= 0) return;
     const char *p = str_find(buf, "enter_ms=");
@@ -487,14 +479,16 @@ static void build_pq_words(u32 w[6]) {
     w[5] = (fall << 16) | cll;
 }
 
-static void apply_pq(u32 mute_val) {
+static void apply_pq(u32 mute_val, u32 fade_val) {
     u32 w[6];
     build_pq_words(w);
-    char params[160];
-    /* "mute=X w1=0xXXXXXXXX w2=0xXXXXXXXX w3=0xXXXXXXXX w4=0xXXXXXXXX w5=0xXXXXXXXX w6=0xXXXXXXXX" */
+    char params[176];
+    /* "mute=X fade=Y w1=0xXXXXXXXX ... w6=0xXXXXXXXX" */
     char *p = params;
     memcpy(p, "mute=", 5); p += 5;
     *p++ = (char)('0' + (mute_val & 3U));
+    memcpy(p, " fade=", 6); p += 6;
+    *p++ = (char)('0' + (fade_val & 1U));
     for (int i = 0; i < 6; i++) {
         *p++ = ' ';
         *p++ = 'w';
@@ -511,19 +505,23 @@ static void apply_pq(u32 mute_val) {
     g_last_w_valid = 1;
 }
 
-static void apply_hlg(u32 mute_val) {
-    char params[16];
+static void apply_hlg(u32 mute_val, u32 fade_val) {
+    char params[24];
     memcpy(params, "mute=", 5);
     params[5] = (char)('0' + (mute_val & 3U));
-    params[6] = '\0';
+    memcpy(params + 6, " fade=", 6);
+    params[12] = (char)('0' + (fade_val & 1U));
+    params[13] = '\0';
     run_ko("/data/local/tmp/dp_hdr_hlg.ko", params);
 }
 
-static void apply_sdr(u32 mute_val) {
-    char params[16];
+static void apply_sdr(u32 mute_val, u32 fade_val) {
+    char params[24];
     memcpy(params, "mute=", 5);
     params[5] = (char)('0' + (mute_val & 3U));
-    params[6] = '\0';
+    memcpy(params + 6, " fade=", 6);
+    params[12] = (char)('0' + (fade_val & 1U));
+    params[13] = '\0';
     run_ko("/data/local/tmp/dp_hdr_sdr.ko", params);
 }
 
@@ -539,7 +537,7 @@ static void reset_meta(void) {
 }
 
 /* Transition helpers */
-static void start_to_pq(s64 now, int from_mode0) {
+static void start_to_pq(s64 now) {
     load_cfg();
     g_hdr_probe_left = 0;
     g_hlg_probe_pending = 0;
@@ -554,29 +552,24 @@ static void start_to_pq(s64 now, int from_mode0) {
             g_curt = CURT_TO_PQ;
             g_curt_due_ms = g_hdr_enter_until_ms;
         } else {
-            apply_pq(0);
+            apply_pq(0, 1);
             g_curt = CURT_NONE;
             g_curt_due_ms = 0;
         }
-        g_verify_pq_mode0 = 0;
         return;
     }
 
     if (g_enter_ms > 0) {
-        apply_pq(1);
+        apply_pq(1, 0);
         set_state_file(ST_PQ);
         g_curt = CURT_TO_PQ;
         g_curt_due_ms = now + g_enter_ms;
         g_hdr_enter_until_ms = g_curt_due_ms;
-        g_verify_pq_mode0 = from_mode0 ? 1 : 0;
-        g_verify_pq_at_ms = from_mode0 ? (now + 120) : 0;
     } else {
-        if (from_mode0 && !is_pq_active()) return;
-        apply_pq(0);
+        apply_pq(0, 0);
         set_state_file(ST_PQ);
         g_curt = CURT_NONE;
         g_curt_due_ms = 0;
-        g_verify_pq_mode0 = 0;
     }
 }
 
@@ -584,23 +577,27 @@ static void start_to_hlg(s64 now) {
     load_cfg();
     g_hdr_probe_left = 0;
     g_hlg_probe_pending = 0;
-    g_verify_pq_mode0 = 0;
 
     if (g_state == ST_HLG && g_curt == CURT_NONE) return;
     if (g_state == ST_HLG && (g_curt == CURT_PRE_EXIT || g_curt == CURT_DEB_SDR)) {
-        apply_hlg(0);
-        g_curt = CURT_NONE;
-        g_curt_due_ms = 0;
+        if (now < g_hdr_enter_until_ms) {
+            g_curt = CURT_TO_HLG;
+            g_curt_due_ms = g_hdr_enter_until_ms;
+        } else {
+            apply_hlg(0, 1);
+            g_curt = CURT_NONE;
+            g_curt_due_ms = 0;
+        }
         return;
     }
     if (g_enter_ms > 0) {
-        apply_hlg(1);
+        apply_hlg(1, 0);
         set_state_file(ST_HLG);
         g_curt = CURT_TO_HLG;
         g_curt_due_ms = now + g_enter_ms;
         g_hdr_enter_until_ms = g_curt_due_ms;
     } else {
-        apply_hlg(0);
+        apply_hlg(0, 0);
         set_state_file(ST_HLG);
         g_curt = CURT_NONE;
         g_curt_due_ms = 0;
@@ -610,21 +607,55 @@ static void start_to_hlg(s64 now) {
 static void commit_to_sdr(s64 now, int with_curtain) {
     load_cfg();
     reset_meta();
-    g_verify_pq_mode0 = 0;
     g_hdr_probe_left = 0;
     g_hlg_probe_pending = 0;
 
     if (with_curtain && g_exit_ms > 0) {
-        apply_sdr(1);
+        apply_sdr(1, 0);
         set_state_file(ST_SDR);
         g_curt = CURT_TO_SDR;
         g_curt_due_ms = now + g_exit_ms;
     } else {
-        apply_sdr(0);
+        apply_sdr(0, 0);
         set_state_file(ST_SDR);
         g_curt = CURT_NONE;
         g_curt_due_ms = 0;
     }
+}
+
+/* mode(0) is logged for BOTH BT2100_PQ (11) and BT2100_HLG (12) because libexynosdisplay remaps both -> NATIVE (0).
+ * Smoothly fade out to pure OLED black when entering from SDR, query SurfaceFlinger once behind black,
+ * and dispatch the exact matching HDR10 PQ (EOTF=2) or HLG (EOTF=3) module with zero false packets!
+ */
+static void on_mode_native(s64 now) {
+    load_cfg();
+    int pre_muted = 0;
+    if ((g_state == ST_SDR || g_curt == CURT_TO_SDR) && g_enter_ms > 0) {
+        apply_sdr(2, 1);
+        pre_muted = 1;
+    }
+    int sf = get_sf_hdr_mode();
+    if (sf == ST_SDR && pre_muted) {
+        sleep_ms(35);
+        sf = get_sf_hdr_mode();
+    }
+    s64 t = now_ms();
+    if (sf == ST_PQ) {
+        start_to_pq(t);
+    } else if (sf == ST_HLG) {
+        start_to_hlg(t);
+    } else {
+        if (pre_muted || g_state != ST_SDR || g_curt != CURT_NONE) {
+            if (g_state == ST_SDR && pre_muted) {
+                apply_sdr(0, 1);
+                g_curt = CURT_NONE;
+                g_curt_due_ms = 0;
+            } else {
+                commit_to_sdr(t, g_state != ST_SDR);
+            }
+        }
+    }
+    (void)now;
 }
 
 static void arm_pre_exit(s64 now) {
@@ -632,7 +663,7 @@ static void arm_pre_exit(s64 now) {
     if (g_curt != CURT_NONE) return;
     load_cfg();
     if (g_exit_ms > 0) {
-        apply_sdr(2); /* Instant DQE1-only pure OLED black curtain (keeps EOTF intact until mode(7) confirms!) */
+        apply_sdr(2, 1); /* Fast 5-frame (~66ms) 60fps fade-out to pure OLED black before mode(7) arrives! */
         g_curt = CURT_PRE_EXIT;
         g_curt_due_ms = now + 260;
     }
@@ -653,16 +684,15 @@ static void on_mode_sdr(s64 now) {
         /* Still black during startup; wait 45ms to distinguish RecriaHdr glitch from real abort */
         g_curt = CURT_DEB_SDR;
         g_curt_due_ms = now + 45;
-        g_verify_pq_mode0 = 0;
         return;
     }
     if (g_curt == CURT_DEB_SDR) {
         return;
     }
-    /* Direct exit without prior removeSession */
+    /* Direct exit without prior removeSession: instant mute=2 (no fade-out delay so burned SDR UI never flashes!) */
     load_cfg();
     if (g_exit_ms > 0) {
-        apply_sdr(2);
+        apply_sdr(2, 0);
         g_curt = CURT_DEB_SDR;
         g_curt_due_ms = now + 35;
     } else {
@@ -725,11 +755,11 @@ static void process_log_line(const char *line, s64 now) {
 
     if (str_find(line, "[ExternalDisplay] setColorModeWithRenderIntent: mode(")) {
         if (str_find(line, "mode(11)")) {
-            start_to_pq(now, 0);
+            start_to_pq(now);
         } else if (str_find(line, "mode(12)")) {
             start_to_hlg(now);
         } else if (str_find(line, "mode(0)")) {
-            start_to_pq(now, 1);
+            on_mode_native(now);
         } else if (str_find(line, "mode(7)") || str_find(line, "mode(9)")) {
             on_mode_sdr(now);
         }
@@ -785,41 +815,36 @@ static void drain_kmsg(s32 kmsg_fd, s64 now) {
 }
 
 static void tick_timers(s64 now) {
-    /* 1. Verify mode(0) really is BT2100_PQ behind the startup black curtain (zero playback impact!) */
-    if (g_verify_pq_mode0 && g_curt == CURT_TO_PQ && now >= g_verify_pq_at_ms) {
-        g_verify_pq_mode0 = 0;
-        if (!is_pq_active()) {
-            commit_to_sdr(now, 1);
-            return;
-        }
-    }
-
-    /* 2. Curtain deadline */
+    /* 1. Curtain deadline (silky 16-frame 60fps fade-in reveal!) */
     if (g_curt != CURT_NONE && now >= g_curt_due_ms) {
         int c = g_curt;
         if (c == CURT_TO_SDR) {
-            apply_sdr(0);
+            apply_sdr(0, 1);
             g_curt = CURT_NONE;
             g_curt_due_ms = 0;
         } else if (c == CURT_TO_PQ) {
-            if (!g_burst_has_cll && g_has_meta) {
-                /* Keep last valid CLL/FALL if this movie didn't report key(10)/key(11) */
-            }
-            apply_pq(0);
+            apply_pq(0, 1);
             g_curt = CURT_NONE;
             g_curt_due_ms = 0;
             g_meta_dirty = 0;
             g_meta_due_ms = 0;
         } else if (c == CURT_TO_HLG) {
-            apply_hlg(0);
+            apply_hlg(0, 1);
             g_curt = CURT_NONE;
             g_curt_due_ms = 0;
         } else if (c == CURT_DEB_SDR) {
             commit_to_sdr(now, 1);
         } else if (c == CURT_PRE_EXIT) {
             /* mode(7) didn't arrive within 260ms of removeSession: check if HDR actually exited */
-            if (is_pq_active()) {
-                apply_pq(0);
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ) {
+                apply_pq(0, 1);
+                set_state_file(ST_PQ);
+                g_curt = CURT_NONE;
+                g_curt_due_ms = 0;
+            } else if (sf == ST_HLG) {
+                apply_hlg(0, 1);
+                set_state_file(ST_HLG);
                 g_curt = CURT_NONE;
                 g_curt_due_ms = 0;
             } else {
@@ -828,7 +853,7 @@ static void tick_timers(s64 now) {
         }
     }
 
-    /* 3. Debounced metadata update (ONLY while settled in PQ and unmuted — never races exit!) */
+    /* 2. Debounced metadata update (ONLY while settled in PQ and unmuted — never races exit!) */
     if (g_meta_dirty && now >= g_meta_due_ms) {
         g_meta_dirty = 0;
         g_meta_due_ms = 0;
@@ -844,25 +869,26 @@ static void tick_timers(s64 now) {
                 if (w[i] != g_last_w[i]) same = 0;
             }
             if (!same) {
-                apply_pq(0);
+                apply_pq(0, 0);
             }
         }
     }
 
-    /* 4. TizenTube / HLG probes (only while SDR) */
+    /* 3. TizenTube / HLG probes (only while SDR; strictly follows true SurfaceFlinger BT2100_PQ / BT2100_HLG state) */
     if (g_hdr_probe_left > 0 && now >= g_hdr_probe_due_ms) {
         if (g_state != ST_SDR || g_curt != CURT_NONE) {
             g_hdr_probe_left = 0;
-        } else if (is_pq_active()) {
-            start_to_pq(now, 0);
         } else {
-            g_hdr_probe_left--;
-            if (g_hdr_probe_left == 0) {
-                if (is_tizentube_focused()) {
-                    start_to_hlg(now);
-                }
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ) {
+                start_to_pq(now);
+            } else if (sf == ST_HLG) {
+                start_to_hlg(now);
             } else {
-                g_hdr_probe_due_ms = now + 150;
+                g_hdr_probe_left--;
+                if (g_hdr_probe_left > 0) {
+                    g_hdr_probe_due_ms = now + 150;
+                }
             }
         }
     }
@@ -870,29 +896,34 @@ static void tick_timers(s64 now) {
     if (g_hlg_probe_pending && now >= g_hlg_probe_due_ms) {
         g_hlg_probe_pending = 0;
         if (g_state == ST_SDR && g_curt == CURT_NONE) {
-            if (is_pq_active()) {
-                start_to_pq(now, 0);
-            } else {
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ) {
+                start_to_pq(now);
+            } else if (sf == ST_HLG) {
                 start_to_hlg(now);
             }
         }
     }
 
-    /* 5. Hotplug / dp_enable self-heal */
+    /* 4. Hotplug / dp_enable self-heal */
     if (g_hotplug_due_ms > 0 && now >= g_hotplug_due_ms) {
         g_hotplug_due_ms = 0;
         if (dp_link_up() && g_curt == CURT_NONE) {
-            if (is_pq_active()) {
-                apply_pq(0);
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ) {
+                apply_pq(0, 0);
                 set_state_file(ST_PQ);
+            } else if (sf == ST_HLG) {
+                apply_hlg(0, 0);
+                set_state_file(ST_HLG);
             } else {
-                apply_sdr(0);
+                apply_sdr(0, 0);
                 set_state_file(ST_SDR);
             }
         }
     }
 
-    /* 6. Idle-only link check every 3s (NEVER calls dumpsys during active PQ playback!) */
+    /* 5. Idle-only link check every 3s (NEVER calls dumpsys during active HDR10/HLG playback!) */
     if (now >= g_idle_check_ms) {
         g_idle_check_ms = now + 3000;
         if (!dp_link_up()) {
@@ -900,9 +931,12 @@ static void tick_timers(s64 now) {
         } else if (g_was_down) {
             g_was_down = 0;
             g_hotplug_due_ms = now + 1000;
-        } else if (g_state != ST_PQ && g_curt == CURT_NONE) {
-            if (is_pq_active()) {
-                start_to_pq(now, 0);
+        } else if (g_state == ST_SDR && g_curt == CURT_NONE) {
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ) {
+                start_to_pq(now);
+            } else if (sf == ST_HLG) {
+                start_to_hlg(now);
             }
         }
     }
@@ -911,7 +945,6 @@ static void tick_timers(s64 now) {
 static s64 next_timeout_ms(s64 now) {
     s64 soonest = g_idle_check_ms;
     if (g_curt != CURT_NONE && g_curt_due_ms < soonest) soonest = g_curt_due_ms;
-    if (g_verify_pq_mode0 && g_curt == CURT_TO_PQ && g_verify_pq_at_ms < soonest) soonest = g_verify_pq_at_ms;
     if (g_meta_dirty && g_meta_due_ms < soonest) soonest = g_meta_due_ms;
     if (g_hdr_probe_left > 0 && g_hdr_probe_due_ms < soonest) soonest = g_hdr_probe_due_ms;
     if (g_hlg_probe_pending && g_hlg_probe_due_ms < soonest) soonest = g_hlg_probe_due_ms;
@@ -928,11 +961,15 @@ void _start(void) {
 
     /* Sync initial display state cleanly (no curtain on daemon startup) */
     if (dp_link_up()) {
-        if (is_pq_active()) {
-            apply_pq(0);
+        int sf = get_sf_hdr_mode();
+        if (sf == ST_PQ) {
+            apply_pq(0, 0);
             set_state_file(ST_PQ);
+        } else if (sf == ST_HLG) {
+            apply_hlg(0, 0);
+            set_state_file(ST_HLG);
         } else {
-            apply_sdr(0);
+            apply_sdr(0, 0);
             set_state_file(ST_SDR);
         }
     } else {

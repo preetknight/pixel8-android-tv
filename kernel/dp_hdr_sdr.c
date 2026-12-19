@@ -7,6 +7,7 @@ typedef unsigned long u64;
 extern int _printk(const char *fmt, ...);
 extern void *ioremap_prot(u64 phys_addr, u64 size, u64 prot);
 extern void iounmap(void *io_addr);
+extern void usleep_range_state(u64 min, u64 max, u32 state);
 extern const int param_ops_uint;
 
 struct this_module_stub {
@@ -22,9 +23,11 @@ extern struct this_module_stub __this_module;
 
 /* mute=0: calibrated SDR Limited + EOTF=0/BT.709
  * mute=1: VSYNC-locked pure 0-nit OLED black curtain (DQE1 k=0, o=0) + EOTF=0/BT.709
- * mute=2: instant DQE1-only black curtain (does not touch DP InfoFrames; safe during brief HDR glitch debounce)
+ * mute=2: DQE1-only black curtain (does not touch DP InfoFrames; safe during brief HDR glitch debounce)
+ * fade=1: 60fps hardware DQE1 smoothstep fade-in (mute=0) or fast 5-frame fade-out (mute=2)
  */
 static u32 mute = 0;
+static u32 fade = 0;
 
 struct kernel_param_stub {
     const char *name;
@@ -37,18 +40,22 @@ struct kernel_param_stub {
     void *arg;
 };
 
-static const char __param_str_mute[] = "mute";
-__attribute__((section("__param"), used, aligned(8)))
-static const struct kernel_param_stub __param_mute = {
-    .name = __param_str_mute,
-    .mod = &__this_module,
-    .ops = &param_ops_uint,
-    .perm = 0,
-    .level = -1,
-    .flags = 0,
-    .pad = 0,
-    .arg = &mute,
-};
+#define DEFINE_U32_PARAM(pname, var) \
+    static const char __param_str_##pname[] = #pname; \
+    __attribute__((section("__param"), used, aligned(8))) \
+    static const struct kernel_param_stub __param_##pname = { \
+        .name = __param_str_##pname, \
+        .mod = &__this_module, \
+        .ops = &param_ops_uint, \
+        .perm = 0, \
+        .level = -1, \
+        .flags = 0, \
+        .pad = 0, \
+        .arg = &(var), \
+    }
+
+DEFINE_U32_PARAM(mute, mute);
+DEFINE_U32_PARAM(fade, fade);
 
 static inline u32 readl_raw(const volatile void *addr) {
     u32 val;
@@ -62,7 +69,23 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
+static inline void write_dqe1_gm(volatile u8 *decon1, volatile u8 *dqe1, u32 kv, u32 ov) {
+    u32 ov0 = (ov << 16) | ov;
+    writel_raw(kv,  dqe1 + 0x1404);
+    writel_raw(0U,  dqe1 + 0x1408);
+    writel_raw(kv,  dqe1 + 0x140C);
+    writel_raw(0U,  dqe1 + 0x1410);
+    writel_raw(kv,  dqe1 + 0x1414);
+    writel_raw(ov0, dqe1 + 0x1418);
+    writel_raw(ov,  dqe1 + 0x141C);
+    writel_raw(1U,  dqe1 + 0x1400);
+    writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
+}
+
 static inline void apply_dqe1_sdr_limited(u32 dp_ctrl) {
+    static const u32 fade_in_lut[9] = { 10U, 30U, 66U, 114U, 166U, 210U, 240U, 253U, 256U };
+    static const u32 fade_out_lut[4] = { 168U, 84U, 24U, 0U };
+
     volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
     volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
     if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
@@ -75,23 +98,40 @@ static inline void apply_dqe1_sdr_limited(u32 dp_ctrl) {
          */
         u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
         u32 deg_on = readl_raw(dqe1 + 0x1800) & 1U;
-        u32 kv     = mute ? 0U
-                          : (deg_on ? (is10 ? 0x00000726U : 0x0000072EU)
-                                    : (is10 ? 0x000006DAU : 0x000006DFU));
-        u32 ov     = mute ? 0U
-                          : (deg_on ? (is10 ? 0x0000001CU : 0x0000001BU)
-                                    : (is10 ? 0x00000040U : 0x0000003FU));
-        u32 ov0    = (ov << 16) | ov;
-        if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
-            writel_raw(kv,  dqe1 + 0x1404);
-            writel_raw(0U,  dqe1 + 0x1408);
-            writel_raw(kv,  dqe1 + 0x140C);
-            writel_raw(0U,  dqe1 + 0x1410);
-            writel_raw(kv,  dqe1 + 0x1414);
-            writel_raw(ov0, dqe1 + 0x1418);
-            writel_raw(ov,  dqe1 + 0x141C);
-            writel_raw(1U,  dqe1 + 0x1400);
-            writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
+        u32 k_full = deg_on ? (is10 ? 0x00000726U : 0x0000072EU)
+                            : (is10 ? 0x000006DAU : 0x000006DFU);
+        u32 o_full = deg_on ? (is10 ? 0x0000001CU : 0x0000001BU)
+                            : (is10 ? 0x00000040U : 0x0000003FU);
+        u32 cur_en = readl_raw(dqe1 + 0x1400);
+        u32 cur_k  = readl_raw(dqe1 + 0x1404) & 0xFFFFU;
+        u32 cur_o  = readl_raw(dqe1 + 0x1418) & 0xFFFFU;
+
+        if (mute == 2U && fade && cur_en == 1U && cur_k > 0U) {
+            /* Crisp 4-frame (~50ms) 60fps fade-out from active gain -> pure 0-nit OLED black */
+            for (u32 i = 0; i < 4U; i++) {
+                if (!(readl_raw(decon1 + 0x200) & 0x2000U)) break;
+                u32 g = fade_out_lut[i];
+                u32 kv = (cur_k * g + 128U) >> 8;
+                u32 ov = g ? cur_o : 0U;
+                write_dqe1_gm(decon1, dqe1, kv, ov);
+                if (i < 3U) usleep_range_state(16000UL, 16800UL, 2U);
+            }
+        } else if (mute == 0U && fade && cur_en == 1U && cur_k == 0U) {
+            /* Snappy 9-frame (~132ms) 60fps smoothstep fade-in from pure OLED black -> calibrated SDR */
+            for (u32 i = 0; i < 9U; i++) {
+                if (!(readl_raw(decon1 + 0x200) & 0x2000U)) break;
+                u32 g = fade_in_lut[i];
+                u32 kv = (k_full * g + 128U) >> 8;
+                write_dqe1_gm(decon1, dqe1, kv, o_full);
+                if (i < 8U) usleep_range_state(16000UL, 16800UL, 2U);
+            }
+        } else {
+            u32 kv  = mute ? 0U : k_full;
+            u32 ov  = mute ? 0U : o_full;
+            u32 ov0 = (ov << 16) | ov;
+            if (cur_en != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
+                write_dqe1_gm(decon1, dqe1, kv, ov);
+            }
         }
     }
     if (dqe1) iounmap((void *)dqe1);
@@ -107,15 +147,12 @@ __attribute__((section(".text.init_fn")))
 int init_module(void) {
     if (mute == 2U) {
         apply_dqe1_sdr_limited(0U);
-        _printk("dp_hdr_sdr: DQE1 black curtain armed (mute=2)\n");
+        _printk("dp_hdr_sdr: DQE1 black curtain armed (mute=2 fade=%u)\n", fade);
         return -1;
     }
 
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
-
-    // 0. Program Tensor G3 DQE1 GAMMA_MATRIX (DEGAMMA-compensated) for exact Limited Range (matches TV Video Range Auto!)
-    apply_dqe1_sdr_limited(readl_raw(base + 0x400));
 
     // 1. Send genuine SPD InfoFrame (0x83): Vendor="Google", Product="Google Pixel TV", SDI=0x01 (Digital STB)
     u32 pkt = readl_raw(base + 0xc10);
@@ -161,8 +198,11 @@ int init_module(void) {
     writel_raw(readl_raw(base + 0xc04) | 0x61U, base + 0xc04);
     writel_raw((readl_raw(base + 0xc08) & ~0x14U) | 0x61U, base + 0xc08);
 
-    _printk("dp_hdr_sdr: 26B SDR + v1.3 BT709 AVI mute=%u d0=%08x d1=%08x 5c08=%08x\n",
-            mute, readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));
+    // 4. Program Tensor G3 DQE1 GAMMA_MATRIX (after InfoFrames so fade-in starts on already-settled SDR InfoFrames!)
+    apply_dqe1_sdr_limited(readl_raw(base + 0x400));
+
+    _printk("dp_hdr_sdr: 26B SDR + v1.3 BT709 AVI mute=%u fade=%u d0=%08x d1=%08x 5c08=%08x\n",
+            mute, fade, readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));
 
     iounmap((void *)base);
     return -1;
@@ -193,6 +233,7 @@ static const struct modversion_info versions[] = {
     { 0x92997ed8UL, "_printk" },
     { 0x40863ba1UL, "ioremap_prot" },
     { 0xedc03953UL, "iounmap" },
+    { 0xc3055d20UL, "usleep_range_state" },
     { 0x7d68eebbUL, "param_ops_uint" },
 };
 
