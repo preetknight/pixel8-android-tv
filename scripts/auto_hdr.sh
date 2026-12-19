@@ -1,10 +1,15 @@
 #!/system/bin/sh
+# Prefer ultra-fast native AArch64 daemon (zero forks, direct finit_module, <10ms reaction, symmetric black curtains)
+if [ -x /data/local/tmp/auto_hdr ]; then
+    exec /data/local/tmp/auto_hdr
+fi
 STATE_FILE="/data/local/tmp/.hdr_state"
 META_FILE="/data/local/tmp/.hdr_meta"
 META_SENT_FILE="/data/local/tmp/.hdr_meta_sent"
+MUTE_FILE="/data/local/tmp/.hdr_muted"
 LOCK_DIR="/data/local/tmp/.hdr_lock"
 echo "sdr" > "$STATE_FILE"
-rm -f "$META_FILE" "$META_SENT_FILE"
+rm -f "$META_FILE" "$META_SENT_FILE" "$MUTE_FILE"
 rmdir "$LOCK_DIR" 2>/dev/null
 
 is_pq_active() {
@@ -20,7 +25,7 @@ acquire_lock() {
     n=0
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         n=$((n + 1))
-        if [ "$n" -gt 20 ]; then
+        if [ "$n" -gt 45 ]; then
             rmdir "$LOCK_DIR" 2>/dev/null
             n=0
         fi
@@ -76,7 +81,7 @@ set_state() {
     CUR="$(cat "$STATE_FILE" 2>/dev/null)"
     META="$(cat "$META_FILE" 2>/dev/null)"
     SENT="$(cat "$META_SENT_FILE" 2>/dev/null)"
-    if [ "$CUR" != "$TARGET" ] || ( [ "$TARGET" = "pq" ] && [ "$FORCE_META" = "1" ] && [ -n "$META" ] && [ "$META" != "$SENT" ] ); then
+    if [ "$CUR" != "$TARGET" ] || [ -f "$MUTE_FILE" ] || ( [ "$TARGET" = "pq" ] && [ "$FORCE_META" = "1" ] && [ -n "$META" ] && [ "$META" != "$SENT" ] ); then
         if dp_link_up; then
             case "$TARGET" in
                 pq)
@@ -88,13 +93,23 @@ set_state() {
                         insmod /data/local/tmp/dp_hdr_pq.ko 2>/dev/null
                         echo "default" > "$META_SENT_FILE"
                     fi
+                    rm -f "$MUTE_FILE"
                     ;;
                 hlg)
                     insmod /data/local/tmp/dp_hdr_hlg.ko 2>/dev/null
+                    rm -f "$MUTE_FILE"
                     ;;
                 sdr)
                     rm -f "$META_FILE" "$META_SENT_FILE"
-                    insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
+                    if [ "$CUR" = "pq" ] || [ "$CUR" = "hlg" ] || [ -f "$MUTE_FILE" ]; then
+                        # VSYNC-locked pure-OLED-black curtain while TV exits HDR10 -> SDR (zero burned-screen splash!)
+                        insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+                        sleep 0.28
+                        insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
+                    else
+                        insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
+                    fi
+                    rm -f "$MUTE_FILE"
                     ;;
             esac
         fi
@@ -179,6 +194,13 @@ fi
                     fi
                     PREV_DP="$(dmesg 2>/dev/null | grep 'dp_enable: DP State changed to RUN' | tail -n 1)"
                 fi
+            elif [ -f "$MUTE_FILE" ] && [ ! -d "$LOCK_DIR" ]; then
+                # Safety net: never allow DQE1 black curtain to stay stuck if an event was dropped
+                if is_pq_active; then
+                    set_state pq
+                else
+                    set_state sdr
+                fi
             elif [ "$CUR" != "pq" ]; then
                 if is_pq_active; then
                     set_state pq
@@ -189,11 +211,12 @@ fi
     done
 ) &
 WATCHER_PID=$!
-trap 'kill $WATCHER_PID 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null; exit 0' EXIT INT TERM
+trap 'kill $WATCHER_PID 2>/dev/null; rm -f "$MUTE_FILE"; rmdir "$LOCK_DIR" 2>/dev/null; exit 0' EXIT INT TERM
 
 # 2. Pure event-driven logcat watcher: direct hwc-display ColorMode + PerFrameMetadata hook
 # Note: dp_hdr10 remaps BT2100_PQ (11) -> NATIVE (0) inside libexynosdisplay.so before logging!
 # So mode(0) = BT2100_PQ (verify via is_pq_active), while mode(7)=SRGB & mode(9)=DISPLAY_P3 = instant SDR.
+SDR_PENDING_PID=""
 logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I MediaCodec:D DisplayPowerController:V MediaSessionStack:I ActivityTaskManager:I *:S | while IFS= read -r line; do
     case "$line" in
         *"HWC2: setLayerPerFrameMetadata key("*)
@@ -215,12 +238,15 @@ logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I Me
             esac
             ;;
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(11)"*)
+            if [ -n "$SDR_PENDING_PID" ]; then kill "$SDR_PENDING_PID" 2>/dev/null; SDR_PENDING_PID=""; fi
             set_state pq &
             ;;
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(12)"*)
+            if [ -n "$SDR_PENDING_PID" ]; then kill "$SDR_PENDING_PID" 2>/dev/null; SDR_PENDING_PID=""; fi
             set_state hlg &
             ;;
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(0)"*)
+            if [ -n "$SDR_PENDING_PID" ]; then kill "$SDR_PENDING_PID" 2>/dev/null; SDR_PENDING_PID=""; fi
             (
                 if is_pq_active; then
                     set_state pq
@@ -230,13 +256,21 @@ logcat -v brief -T 1 hwc-display:D CCodecBuffers:D CCodec:D starboard_media:I Me
             ) &
             ;;
         *"[ExternalDisplay] setColorModeWithRenderIntent: mode(7)"*|*"[ExternalDisplay] setColorModeWithRenderIntent: mode(9)"*)
-            (
-                # Debounce 250ms: ignore 1-frame SDR glitches when players (e.g. Nuviofy RecriaHdr) recreate HDR SurfaceView
-                sleep 0.25
-                if ! is_pq_active; then
-                    set_state sdr
+            CUR="$(cat "$STATE_FILE" 2>/dev/null)"
+            if [ "$CUR" = "pq" ] || [ "$CUR" = "hlg" ]; then
+                if [ ! -f "$MUTE_FILE" ] && dp_link_up; then
+                    # Drop DQE1 pure-OLED-black curtain IMMEDIATELY (0ms wait!) before SDR UI scans out in HDR10 mode
+                    insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
+                    touch "$MUTE_FILE"
                 fi
-            ) &
+                if [ -n "$SDR_PENDING_PID" ]; then kill "$SDR_PENDING_PID" 2>/dev/null; fi
+                (
+                    # Cancelable 25ms check catches brief SurfaceView HDR recreates without breaking PQ InfoFrame
+                    sleep 0.025
+                    set_state sdr
+                ) &
+                SDR_PENDING_PID=$!
+            fi
             ;;
         *"color-transfer = 6"*|*"changing to: 'manual [ hdr ]'"*)
             (

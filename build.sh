@@ -29,12 +29,18 @@ clang "${CFLAGS[@]}" -c kernel/dp_hdr_pq.c  -o build/dp_hdr_pq.ko
 clang "${CFLAGS[@]}" -c kernel/dp_hdr_hlg.c -o build/dp_hdr_hlg.ko
 clang "${CFLAGS[@]}" -c kernel/dp_hdr_sdr.c -o build/dp_hdr_sdr.ko
 
-# 3. Build freestanding 4KB static AArch64 kernel virtual mouse & remote shortcut daemon (tv_mouse)
+# 3. Build freestanding static AArch64 daemons (tv_mouse & auto_hdr)
 clang --target=aarch64-linux-gnu -O2 -ffreestanding -fno-builtin -fno-PIC \
   -fno-stack-protector -fno-asynchronous-unwind-tables -fomit-frame-pointer \
   -mno-outline-atomics -c remote/tv_mouse/tv_mouse.c -o build/tv_mouse.o
 python3 remote/tv_mouse/link_aarch64.py build/tv_mouse.o build/tv_mouse
 chmod +x build/tv_mouse
+
+clang --target=aarch64-linux-gnu -O2 -ffreestanding -fno-builtin -fno-PIC \
+  -fno-stack-protector -fno-asynchronous-unwind-tables -fomit-frame-pointer \
+  -mno-outline-atomics -c native/auto_hdr.c -o build/auto_hdr.o
+python3 remote/tv_mouse/link_aarch64.py build/auto_hdr.o build/auto_hdr
+chmod +x build/auto_hdr
 
 # 4. Build standalone offline TV Remote IR Setup APK (optional if Android build-tools 34 are installed)
 BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-/opt/homebrew/share/android-commandlinetools/build-tools/34.0.0}"
@@ -60,4 +66,4 @@ if [ -x "$BUILD_TOOLS/aapt2" ] && [ -f "$ANDROID_JAR" ]; then
 fi
 
 echo "Build complete in ./build/:"
-ls -lh build/*.dex build/*.ko build/tv_mouse build/TvRemoteIrSetup.apk 2>/dev/null || ls -lh build/*.dex build/*.ko build/tv_mouse
+ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr build/TvRemoteIrSetup.apk 2>/dev/null || ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr

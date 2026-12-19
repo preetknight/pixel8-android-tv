@@ -20,13 +20,14 @@ struct this_module_stub {
 };
 extern struct this_module_stub __this_module;
 
-/* Dynamic CTA-861.3 26-byte DRM words (overridable via insmod dp_hdr_pq.ko w1=... w6=...) */
+/* Dynamic CTA-861.3 26-byte DRM words (overridable via insmod dp_hdr_pq.ko w1=... w6=... mute=0|1) */
 static u32 w1 = 0x86c433c2U; /* Gx=0.265, Gy=0.690 (DCI-P3 default) */
 static u32 w2 = 0x0bb81d4cU; /* Bx=0.150, By=0.060 */
 static u32 w3 = 0x3e8084d0U; /* Rx=0.680, Ry=0.320 */
 static u32 w4 = 0x40423d13U; /* Wx=0.3127, Wy=0.3290 (D65) */
 static u32 w5 = 0x003203e8U; /* MaxLum=1000 nits, MinLum=0.005 nits */
 static u32 w6 = 0x019003e8U; /* MaxCLL=1000 nits, MaxFALL=400 nits */
+static u32 mute = 0;         /* mute=1: VSYNC-locked pure 0-nit OLED black curtain while TV enters HDR10 */
 
 struct kernel_param_stub {
     const char *name;
@@ -59,6 +60,7 @@ DEFINE_U32_PARAM(w3, w3);
 DEFINE_U32_PARAM(w4, w4);
 DEFINE_U32_PARAM(w5, w5);
 DEFINE_U32_PARAM(w6, w6);
+DEFINE_U32_PARAM(mute, mute);
 
 static inline u32 readl_raw(const volatile void *addr) {
     u32 val;
@@ -81,8 +83,8 @@ static inline void apply_dqe1_limited(u32 dp_ctrl) {
          * 10-bit DP (bpc=2): K=1754 (876/1023*2048), O=64 -> exact 64..940 native 10-bit Limited Range
          */
         u32 is10 = (((dp_ctrl >> 4) & 0x7U) == 2U);
-        u32 kv = is10 ? 0x000006DAU : 0x000006DFU;
-        u32 ov = is10 ? 0x00000040U : 0x0000003FU;
+        u32 kv = mute ? 0U : (is10 ? 0x000006DAU : 0x000006DFU);
+        u32 ov = mute ? 0U : (is10 ? 0x00000040U : 0x0000003FU);
         u32 ov0 = (ov << 16) | ov;
         if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
             writel_raw(kv,  dqe1 + 0x1404);
@@ -160,7 +162,8 @@ int init_module(void) {
     writel_raw(readl_raw(base + 0xc04) | 0x61U, base + 0xc04);
     writel_raw((readl_raw(base + 0xc08) & ~0x14U) | 0x61U, base + 0xc08);
 
-    _printk("dp_hdr_pq: 26B PQ + v1.3 BT2020 AVI maxL=%u minL=%u cll=%u fall=%u d0=%08x d1=%08x 5c08=%08x\n",
+    _printk("dp_hdr_pq: 26B PQ + v1.3 BT2020 AVI mute=%u maxL=%u minL=%u cll=%u fall=%u d0=%08x d1=%08x 5c08=%08x\n",
+            mute,
             w5 & 0xffffU, (w5 >> 16) & 0xffffU,
             w6 & 0xffffU, (w6 >> 16) & 0xffffU,
             readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));

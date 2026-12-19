@@ -1,6 +1,6 @@
 # Pixel 8 → Complete 4K 59.94Hz BT.2020 HDR10 Android TV
 
-Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a complete **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 Android TV box**—complete with a **4-lane USB-C to HDMI 4K cable with PD charging**, a **Google TV Streamer Voice Remote** with **universal offline TV IR setup (Power / Volume / Mute for any TV brand)**, a **4 KB kernel virtual mouse + YouTube/Netflix button remap**, **4K Android TV launcher**, streaming apps (**Nuvio**, **TizenTube Cobalt**), **instant `<5ms` SDR ↔ BT.2020 HDR10 PQ** switching, and clean **2-blink Magisk boot automation**.
+Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3)** into a complete **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 Android TV box**—complete with a **4-lane USB-C to HDMI 4K cable with PD charging**, a **Google TV Streamer Voice Remote** with **universal offline TV IR setup (Power / Volume / Mute for any TV brand)**, a **6 KB kernel virtual mouse + YouTube/Netflix button remap + physical Find My Remote side button**, **4K Android TV launcher**, streaming apps (**Nuvio**, **TizenTube Cobalt**), **native 20 KB C Auto-HDR10 daemon with symmetric pure-OLED-black transition curtains (zero burned-screen splash, zero HDMI resync)**, and clean **2-blink Magisk boot automation**.
 
 ---
 
@@ -74,16 +74,16 @@ Stock Pixel 8 `/vendor/lib64/libexynosdisplay.so` hides HDR10 and `ColorMode::BT
 - **4K 60fps YouTube Freeze Fix (`media_codecs_c2.xml`):** Caps Pixel 8's BigWave AV1 decoder (`c2.google.av1.decoder`) at **4K @ 30fps** (`blocks-per-second = 972000`, `performance-point-3840x2160 = 30`) while keeping 1080p60 & 4K24/30 AV1 active—so heavy **4K 60fps 10-bit HDR YouTube** streams automatically route to Pixel 8's 2× faster **100–120fps Exynos hardware VP9 decoder (`c2.exynos.vp9.decoder`)**, eliminating `VideoFrameTracker` freezes.
 - **Clean 2-Blink Boot (`late_start` HWC + SurfaceFlinger + Zygote Sync):** Because `vendor.hwcomposer-3` (`early_hal`) starts before Magisk mounts modules, `scripts/4k_hdr_dp.sh` detects the inode mismatch immediately at `late_start` (before `sys.boot_completed=1`) and reloads `vendor.hwcomposer-3`, `surfaceflinger`, and `zygote` together—so `DisplayManagerService` always binds fresh to the 4K HDR10 `SurfaceFlinger` with zero stale `1080p` / `layerStack=-1` black screens.
 
-### 4. Dual DP 1.4a InfoFrame SDP v1.3 Engines (`BT.2020` AVI + Dynamic 26B HDR10), Tensor G3 `DQE1` Hardware Auto-Range & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `scripts/auto_hdr.sh`)
+### 4. Dual DP 1.4a InfoFrame SDP v1.3 Engines (`BT.2020` AVI + Dynamic 26B HDR10), Tensor G3 `DQE1` Hardware Auto-Range, Pure-Black Transition Curtains & Zero-Drop GPU Pacing (`kernel/dp_hdr_*.c`, `native/auto_hdr.c`)
 - **KASLR-independent** out-of-tree `.ko` modules map Tensor G3's DisplayPort MMIO page (`0x110f5000`), `DECON1` (`0x19471000`), and `DQE1` (`0x194E0000`) via `ioremap_prot` and use **both** of Tensor G3's native 32-byte **DisplayPort 1.4a InfoFrame SDP v1.3 engines** (`0x5D84..0x5DA8` for full 26-byte CTA-861.3 DRM + `0x5CC0..0x5CE8` for genuine DP 1.4 SDP v1.3 `AVI` `HB=00 82 1B 4C`, disabling stock Exynos's legacy DP 1.2 v1.2 AVI `bit 2` that DP→HDMI 2.0 bridges ignore for `BT.2020`!), combined with Tensor G3's **hardware `DQE1 GAMMA_MATRIX` (`0x194E1400`)** so TVs set to **`Color Gamut = Auto Detect`** and **`Video Range = Auto`** match pixel-for-pixel in both SDR and HDR10:
-  - `dp_hdr_pq.ko`: Enables Tensor G3 `DQE1 GAMMA_MATRIX` Full→Limited mapping (`k=1759, o=63` for 8-bit `16–235` calibrated with `DISP_DITHER` for pure OLED black bars & zero shadow crush; automatically switches to `k=1754, o=64` for native 10-bit `64–940` when `dp_bpc=10`), transmits genuine **DP 1.4 SDP v1.3 `AVI` (`0x5CC0..0x5CE8`, `C=3`, `EC=6 BT.2020 RGB`, `Q=1 Limited`)** so TVs receive true **`BT.2020`** on `Color Gamut = Auto Detect`, accepts live per-movie `param_ops_uint` parameters (`w1..w6`) to transmit the playing movie's **exact 26-byte CTA-861.3 DRM metadata** (`0x5D84..0x5DA8`: real mastering primaries, Max/Min luminance, `MaxCLL`, and `MaxFALL`), and sends SPD (`0x83`) **`"Google"` / `"Google Pixel TV"` (`SDI = 0x01 Digital STB`)**.
-  - `dp_hdr_sdr.ko`: Programs Tensor G3 `DQE1 GAMMA_MATRIX` with `DEGAMMA`-compensated Full→Limited scaling (`k=1838, o=27` @ 8-bit / `k=1830, o=28` @ 10-bit when HWC's `ColorMode::SRGB` `DEGAMMA` LUT `0x1800=1` is active, mapping `0..255 → 15.38..235.0` after `DEGAMMA` for dead-OFF OLED black bars + zero crush without fighting HWC; auto-falls back to linear `k=1759/1754, o=63/64` if `DEGAMMA=0`), sends **DP 1.4 SDP v1.3 `AVI` (`0x5CC0..0x5CE8`, `C=2 BT.709 RGB`, `Q=1 Limited`)** with zero dual-AVI clash (`5c08=0x69`), preserves `"Google Pixel TV"` Digital STB SPD, and sends full 26-byte **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** via `0x5D84` so OLED TVs cleanly exit HDR10 mode.
-  - `dp_hdr_hlg.ko`: Fallback full 26-byte **`EOTF = 3` (HLG)** + `DQE1` Limited Range + DP 1.4 SDP v1.3 **`BT.2020` `AVI Q=1`** + `"Google Pixel TV"` STB SPD module for native HLG (`color-transfer = 7`) streams.
-- **Instant `<5ms` Event-Driven `scripts/auto_hdr.sh`:**
-  - Hooks directly into **`hwc-display:D`** (`[ExternalDisplay] setColorModeWithRenderIntent` + `HWC2: setLayerPerFrameMetadata key(0..11)`) for near-instant **<5ms** HDR10 entry/exit and **real per-movie dynamic mastering + MaxCLL/MaxFALL passthrough** (pure-POSIX integer math, zero `awk` forks, zero `dumpsys SurfaceFlinger` polling during playback).
-  - Includes a **250 ms SDR-exit debounce** so 1-frame `mode(7)` blips during player HDR `SurfaceView` recreation (e.g., Nuviofy `RecriaHdr`) never cause a 1-second HDR→SDR→HDR dropout.
-  - Checks `hpd=1` and `link_status=1` before any `insmod` and automatically self-heals `DQE1` + DP 1.4 SDP v1.3 `AVI`/`DRM` after any TV power off/on, HDMI input switch, cable replug, or `dp_enable` mode lock.
-  - **Dynamic Mali GPU HDR Floor:** Raises `/sys/devices/platform/1f000000.mali/scaling_min_freq` to **`807 MHz`** only while HDR is active (cutting RenderEngine frame time from ~10.2 ms to **~3.8 ms** with **0 dropped frames**), then drops back to stock **`150 MHz`** on SDR/Home.
+  - `dp_hdr_pq.ko`: Enables Tensor G3 `DQE1 GAMMA_MATRIX` Full→Limited mapping (`k=1759, o=63` for 8-bit `16–235` calibrated with `DISP_DITHER` for pure OLED black bars & zero shadow crush; automatically switches to `k=1754, o=64` for native 10-bit `64–940` when `dp_bpc=10`), supports `mute=1` (VSYNC-locked pure 0.000-nit OLED black curtain while the TV enters HDR10), transmits genuine **DP 1.4 SDP v1.3 `AVI` (`0x5CC0..0x5CE8`, `C=3`, `EC=6 BT.2020 RGB`, `Q=1 Limited`)** so TVs receive true **`BT.2020`** on `Color Gamut = Auto Detect`, accepts live per-movie `param_ops_uint` parameters (`w1..w6`) to transmit the playing movie's **exact 26-byte CTA-861.3 DRM metadata** (`0x5D84..0x5DA8`: real mastering primaries, Max/Min luminance, `MaxCLL`, and `MaxFALL`), and sends SPD (`0x83`) **`"Google"` / `"Google Pixel TV"` (`SDI = 0x01 Digital STB`)**.
+  - `dp_hdr_sdr.ko`: Programs Tensor G3 `DQE1 GAMMA_MATRIX` with `DEGAMMA`-compensated Full→Limited scaling (`k=1838, o=27` @ 8-bit / `k=1830, o=28` @ 10-bit when HWC's `ColorMode::SRGB` `DEGAMMA` LUT `0x1800=1` is active, mapping `0..255 → 15.38..235.0` after `DEGAMMA` for dead-OFF OLED black bars + zero crush without fighting HWC; auto-falls back to linear `k=1759/1754, o=63/64` if `DEGAMMA=0`), supports `mute=2` (instant DQE1-only pure OLED black curtain without touching DP InfoFrames) and `mute=1` (pure OLED black curtain + `EOTF=0` / `BT.709` AVI), sends **DP 1.4 SDP v1.3 `AVI` (`0x5CC0..0x5CE8`, `C=2 BT.709 RGB`, `Q=1 Limited`)** with zero dual-AVI clash (`5c08=0x69`), preserves `"Google Pixel TV"` Digital STB SPD, and sends full 26-byte **`0x87` (`EOTF = 0`, Traditional Gamma SDR)** via `0x5D84` so OLED TVs cleanly exit HDR10 mode.
+  - `dp_hdr_hlg.ko`: Fallback full 26-byte **`EOTF = 3` (HLG)** + `DQE1` Limited Range (`mute=0|1`) + DP 1.4 SDP v1.3 **`BT.2020` `AVI Q=1`** + `"Google Pixel TV"` STB SPD module for native HLG (`color-transfer = 7`) streams.
+- **Native 20 KB Freestanding AArch64 C Daemon (`native/auto_hdr.c`, `0.0%` idle CPU):**
+  - Replaces shell loops with a single-threaded `ppoll()` state machine calling Linux **`finit_module(2)`** directly—zero subshell forks, zero pipe lag, and zero async race conditions (`scripts/auto_hdr.sh` automatically `exec`s `/data/local/tmp/auto_hdr`).
+  - **Pre-emptive Pure-OLED-Black Exit Curtain (Zero Burned-Screen Splash):** Hooks `MediaSessionStack: removeSession` (which fires **40–80 ms before** SurfaceFlinger switches to `ColorMode::SRGB`), immediately dropping a VSYNC-locked pure 0.000-nit OLED black curtain (`mute=2`) before a single SDR UI frame can scan out in HDR10 mode, then sending `EOTF=0` behind pure black (`mute=1`) for **`0.65 s`** so the OLED TV cleanly settles in SDR before revealing the calibrated UI (`mute=0`)—zero HDMI resync, zero "No Signal", zero audio drops!
+  - **Symmetric Pure-OLED-Black Entry Curtain (`0.55 s`) + Zero-Flicker Debounced Metadata:** On HDR10 start (`mode 0`/`11`), immediately masks the TV's SDR→HDR10 switch behind pure OLED black (`mute=1`), accumulates all 12 `HWC2: setLayerPerFrameMetadata key(0..11)` fields cleanly without ever firing intermediate `cll=0/fall=0` packets (eliminating Dynamic Tone Mapping brightness jumps), and reveals the settled HDR10 movie in one clean step (timings runtime-tunable via `/data/local/tmp/.hdr_cfg`).
+  - **Live `/dev/kmsg` Hotplug Self-Heal & Dynamic Mali GPU HDR Floor:** Watches `/dev/kmsg` directly inside `ppoll()` to automatically re-apply `DQE1` + DP 1.4 SDP v1.3 `AVI`/`DRM` after any TV power cycle, HDMI input switch, cable replug, or `dp_enable` mode lock, checks `hpd=1 && link_status=1` before every `finit_module(2)` call, and raises `/sys/devices/platform/1f000000.mali/scaling_min_freq` to **`807 MHz`** only while HDR is active (cutting RenderEngine frame time from ~10.2 ms to **~3.8 ms** with **0 dropped frames**), dropping back to **`150 MHz`** on SDR/Home.
 - **LG OLED TV Tip:** Keep **`Color Gamut = Auto Detect`** and **`Video Range = Auto`** (both work out-of-the-box for true `BT.2020` HDR10 and `BT.709` SDR via Tensor G3's dual DP 1.4 SDP v1.3 engines + `DQE1` hardware scaling!) and keep **`4:4:4 Pass Through = OFF`** (so LG **Real Cinema** & **TruMotion** stay enabled for smooth 24p playback).
 
 ### 5. Standalone Offline **TV Remote IR Setup** App (`apps/tv_ir_setup/`)
@@ -115,7 +115,7 @@ A freestanding static AArch64 Linux binary (**~6 KB**, **0.0% idle CPU**, **8 KB
 ## Repository Layout
 
 ```text
-├── build.sh                          # Builds .dex, .ko, static tv_mouse binary, and TvRemoteIrSetup.apk
+├── build.sh                          # Builds .dex, .ko, static tv_mouse & auto_hdr binaries, and TvRemoteIrSetup.apk
 ├── apps/
 │   └── tv_ir_setup/                  # Standalone offline TV Remote IR Setup Android TV app (BLE D343BFC0)
 │       ├── AndroidManifest.xml
@@ -129,9 +129,11 @@ A freestanding static AArch64 Linux binary (**~6 KB**, **0.0% idle CPU**, **8 KB
 │   ├── Set4KHDR.java                 # One-shot 4K 59.94Hz + HDR capability override
 │   └── Keep4KHDR.java                # Background 4K 59.94Hz mode lock + auto internal OLED power-off
 ├── kernel/
-│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: DQE1 HW Limited + dual SDP v1.3 (BT.2020 AVI + 26B dynamic DRM)
-│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: DEGAMMA-matched DQE1 HW Limited + dual SDP v1.3 (BT.709 AVI + SDR)
-│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: DQE1 HW Limited + dual SDP v1.3 (BT.2020 AVI + 26B HLG)
+│   ├── dp_hdr_pq.c                   # KASLR-independent .ko: DQE1 HW Limited + black curtain + dual SDP v1.3 (BT.2020 AVI + 26B DRM)
+│   ├── dp_hdr_sdr.c                  # KASLR-independent .ko: DEGAMMA-matched DQE1 HW Limited + black curtain + dual SDP v1.3 (BT.709 AVI + SDR)
+│   └── dp_hdr_hlg.c                  # KASLR-independent .ko: DQE1 HW Limited + black curtain + dual SDP v1.3 (BT.2020 AVI + 26B HLG)
+├── native/
+│   └── auto_hdr.c                    # Freestanding 20 KB C Auto-HDR10 daemon (finit_module, pre-emptive black curtains, /dev/kmsg self-heal)
 ├── magisk/
 │   └── dp_hdr10/
 │       ├── module.prop               # Magisk module metadata
@@ -149,7 +151,7 @@ A freestanding static AArch64 Linux binary (**~6 KB**, **0.0% idle CPU**, **8 KB
 └── scripts/
     ├── 03_android_tv.sh              # TV shell, PD watchdog, PackageUpdateActivity fix, tv_mouse, HideStatusBar
     ├── 4k_hdr_dp.sh                  # Early late_start HWC+SF+Zygote sync + DP link + Set4KHDR/Keep4KHDR + Auto-HDR10
-    ├── auto_hdr.sh                   # Instant <5ms hwc-display ColorMode SDR ↔ HDR10 switcher + 807 MHz GPU floor
+    ├── auto_hdr.sh                   # Thin launcher (execs native /data/local/tmp/auto_hdr; POSIX fallback if absent)
     ├── disable_touch.sh              # Early post-fs-data/service.d goodix_ts unbind
     └── enable_tcpip.sh               # Persistent wireless ADB on port 5555
 ```
@@ -184,11 +186,11 @@ adb install -r apps/tv_ir_setup/TvRemoteIrSetup.apk
 adb shell "pm grant com.preetknight.tvirsetup android.permission.BLUETOOTH_CONNECT"
 
 # Push binaries, modules, scripts & keylayout
-adb push build/set_4k_hdr.dex build/keep_4k_hdr.dex build/dp_hdr_pq.ko build/dp_hdr_hlg.ko build/dp_hdr_sdr.ko build/tv_mouse scripts/auto_hdr.sh /data/local/tmp/
+adb push build/set_4k_hdr.dex build/keep_4k_hdr.dex build/dp_hdr_pq.ko build/dp_hdr_hlg.ko build/dp_hdr_sdr.ko build/tv_mouse build/auto_hdr scripts/auto_hdr.sh /data/local/tmp/
 adb push scripts/03_android_tv.sh scripts/4k_hdr_dp.sh scripts/disable_touch.sh scripts/enable_tcpip.sh /data/local/tmp/
 adb push magisk/dp_hdr10/module.prop build/libexynosdisplay.so magisk/dp_hdr10/system/usr/keylayout/Vendor_18d1_Product_9451.kl magisk/dp_hdr10/system/usr/keylayout/gpio_keys.kl /data/local/tmp/
 adb shell "su -c '
-  chmod +x /data/local/tmp/auto_hdr.sh
+  chmod +x /data/local/tmp/auto_hdr /data/local/tmp/auto_hdr.sh
   mkdir -p /data/adb/kiosk /data/adb/modules/dp_hdr10/system/vendor/lib64 /data/adb/modules/dp_hdr10/system/usr/keylayout /data/adb/service.d /data/adb/post-fs-data.d
   mv /data/local/tmp/tv_mouse /data/adb/kiosk/tv_mouse
   chmod 0755 /data/adb/kiosk/tv_mouse

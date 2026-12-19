@@ -1,10 +1,54 @@
 typedef unsigned char u8;
+typedef signed char s8;
+typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long u64;
 
 extern int _printk(const char *fmt, ...);
 extern void *ioremap_prot(u64 phys_addr, u64 size, u64 prot);
 extern void iounmap(void *io_addr);
+extern const int param_ops_uint;
+
+struct this_module_stub {
+    u8 pad0[0x18];
+    char name[56];
+    u8 pad1[0x170 - 0x18 - 56];
+    int (*init)(void);
+    u8 pad2[0x3d8 - 0x170 - 8];
+    void (*exit)(void);
+    u8 pad3[0x440 - 0x3d8 - 8];
+};
+extern struct this_module_stub __this_module;
+
+/* mute=0: calibrated SDR Limited + EOTF=0/BT.709
+ * mute=1: VSYNC-locked pure 0-nit OLED black curtain (DQE1 k=0, o=0) + EOTF=0/BT.709
+ * mute=2: instant DQE1-only black curtain (does not touch DP InfoFrames; safe during brief HDR glitch debounce)
+ */
+static u32 mute = 0;
+
+struct kernel_param_stub {
+    const char *name;
+    struct this_module_stub *mod;
+    const void *ops;
+    u16 perm;
+    s8 level;
+    u8 flags;
+    u32 pad;
+    void *arg;
+};
+
+static const char __param_str_mute[] = "mute";
+__attribute__((section("__param"), used, aligned(8)))
+static const struct kernel_param_stub __param_mute = {
+    .name = __param_str_mute,
+    .mod = &__this_module,
+    .ops = &param_ops_uint,
+    .perm = 0,
+    .level = -1,
+    .flags = 0,
+    .pad = 0,
+    .arg = &mute,
+};
 
 static inline u32 readl_raw(const volatile void *addr) {
     u32 val;
@@ -31,10 +75,12 @@ static inline void apply_dqe1_sdr_limited(u32 dp_ctrl) {
          */
         u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
         u32 deg_on = readl_raw(dqe1 + 0x1800) & 1U;
-        u32 kv     = deg_on ? (is10 ? 0x00000726U : 0x0000072EU)
-                            : (is10 ? 0x000006DAU : 0x000006DFU);
-        u32 ov     = deg_on ? (is10 ? 0x0000001CU : 0x0000001BU)
-                            : (is10 ? 0x00000040U : 0x0000003FU);
+        u32 kv     = mute ? 0U
+                          : (deg_on ? (is10 ? 0x00000726U : 0x0000072EU)
+                                    : (is10 ? 0x000006DAU : 0x000006DFU));
+        u32 ov     = mute ? 0U
+                          : (deg_on ? (is10 ? 0x0000001CU : 0x0000001BU)
+                                    : (is10 ? 0x00000040U : 0x0000003FU));
         u32 ov0    = (ov << 16) | ov;
         if (readl_raw(dqe1 + 0x1400) != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
             writel_raw(kv,  dqe1 + 0x1404);
@@ -59,6 +105,12 @@ __asm__(
 );
 __attribute__((section(".text.init_fn")))
 int init_module(void) {
+    if (mute == 2U) {
+        apply_dqe1_sdr_limited(0U);
+        _printk("dp_hdr_sdr: DQE1 black curtain armed (mute=2)\n");
+        return -1;
+    }
+
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
@@ -109,8 +161,8 @@ int init_module(void) {
     writel_raw(readl_raw(base + 0xc04) | 0x61U, base + 0xc04);
     writel_raw((readl_raw(base + 0xc08) & ~0x14U) | 0x61U, base + 0xc08);
 
-    _printk("dp_hdr_sdr: 26B SDR + v1.3 BT709 AVI d0=%08x d1=%08x 5c08=%08x\n",
-            readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));
+    _printk("dp_hdr_sdr: 26B SDR + v1.3 BT709 AVI mute=%u d0=%08x d1=%08x 5c08=%08x\n",
+            mute, readl_raw(base + 0xcc0), readl_raw(base + 0xcc4), readl_raw(base + 0xc08));
 
     iounmap((void *)base);
     return -1;
@@ -141,16 +193,7 @@ static const struct modversion_info versions[] = {
     { 0x92997ed8UL, "_printk" },
     { 0x40863ba1UL, "ioremap_prot" },
     { 0xedc03953UL, "iounmap" },
-};
-
-struct this_module_stub {
-    u8 pad0[0x18];
-    char name[56];
-    u8 pad1[0x170 - 0x18 - 56];
-    int (*init)(void);
-    u8 pad2[0x3d8 - 0x170 - 8];
-    void (*exit)(void);
-    u8 pad3[0x440 - 0x3d8 - 8];
+    { 0x7d68eebbUL, "param_ops_uint" },
 };
 
 __attribute__((section(".gnu.linkonce.this_module"), used, aligned(64)))

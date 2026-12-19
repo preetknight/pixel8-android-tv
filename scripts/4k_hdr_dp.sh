@@ -58,9 +58,9 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
 fi
 
-# 6. Start Keep4KHDR (maintains 4K@59.94Hz + powers off built-in OLED) and event-driven auto_hdr.sh
-for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|auto_hdr\.sh" | grep -v grep | awk '{print $2}'); do
-    kill "$p" 2>/dev/null
+# 6. Start Keep4KHDR (maintains 4K@59.94Hz + powers off built-in OLED) and native auto_hdr daemon
+for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|/data/local/tmp/auto_hdr" | grep -v grep | awk '{print $2}'); do
+    kill -9 "$p" 2>/dev/null
 done
 export BOOTCLASSPATH="$(echo "$BOOTCLASSPATH" | sed 's/set_4k_hdr\.dex/keep_4k_hdr.dex/')"
 nohup app_process /system/bin Keep4KHDR >/data/local/tmp/keep4k.log 2>&1 </dev/null &
