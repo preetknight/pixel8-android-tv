@@ -45,10 +45,12 @@ public class Set4KHDR {
     }
 
     static int[] hdrTypesForMask(int mask) {
-        if (mask == 3) return new int[]{1, 2, 3, 4}; // HDR10 + HLG TV (keep DV/HDR10+ for HDR10 base-layer fallback)
-        if (mask == 1) return new int[]{1, 2, 4};    // HDR10-only TV
-        if (mask == 2) return new int[]{3};          // HLG-only TV
-        return new int[]{};                          // SDR-only TV (1080p/4K non-HDR -> automatic HDR->SDR tone-mapping!)
+        // Advertise ONLY real Pixel 8 + TV EDID capabilities (never fake 1=DOLBY_VISION or 4=HDR10_PLUS,
+        // otherwise players like Nuvio think the display supports Dolby Vision and fail to auto-fallback/strip DV!)
+        if (mask == 3) return new int[]{2, 3}; // HDR10 + HLG TV
+        if (mask == 1) return new int[]{2};    // HDR10-only TV
+        if (mask == 2) return new int[]{3};    // HLG-only TV
+        return new int[]{};                    // SDR-only TV (1080p/4K non-HDR -> automatic HDR->SDR tone-mapping!)
     }
 
     static int findBestModeId(Object dynInfo) {
