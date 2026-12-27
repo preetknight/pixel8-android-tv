@@ -1,4 +1,8 @@
-# Pixel 8 → Complete 4K 59.94Hz RGB 4:4:4 HDR10 + Native HLG Android TV Box
+# Pixel 8 → Complete 4K 59.94Hz RGB 4:4:4 HDR10 + Native HLG Android TV Box (`pixel8-android-tv`)
+
+<p align="center">
+  <img src="assets/pixel_tv_preview.png" alt="Google Pixel TV 60 FPS Boot & HDMI Hotplug Animation" width="800" />
+</p>
 
 Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3, Android 17 `CP4A.261205.008.B2` / Kernel `6.1.172`)** into a flagship **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 + Native HLG Android TV box**—complete with:
 - **Native 4K 60 FPS "Google Pixel TV" boot & HDMI hotplug animation** + **48 kHz stereo cinema whoosh & deep sub-bass boom startup chime**
@@ -92,6 +96,14 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 
 ### 3. Boot Animation, HDMI Hotplug Splash & Cinema Sound
 
+<p align="center">
+  <img src="assets/pixel_tv_boot.gif" alt="Google Pixel TV 60 FPS Boot Animation Live Preview" width="720" />
+</p>
+
+<p align="center">
+  <img src="assets/pixel_tv_boot_stages.png" alt="Google Pixel TV Boot Sequence: Orbs -> 4-Color TV Emblem -> Google Pixel TV Lockup" width="800" />
+</p>
+
 - **Multi-Display HDMI Boot Animation Unlock (`magisk/dp_hdr10/patch_bootanim_hdmi.py` → `/system/lib64/libbootanimation_preapex.so`):**
   - 4-byte binary patch (`0x12cd0`: `b.eq` → `b`) removes Android's `ids.resize(1)` cap so native `/system/bin/bootanimation` renders via EGL at 60 FPS onto the external 4K HDMI display.
 - **Custom 60 FPS "Google Pixel TV" Animation (`magisk/dp_hdr10/make_bootanim.py` → `/product/media/bootanimation*.zip`):**
@@ -184,6 +196,10 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 
 ```text
 ├── build.sh                                  # Builds .dex, .ko, static tv_mouse & auto_hdr, TvRemoteIrSetup.apk & PixelTVAnimationsOverlay.apk
+├── assets/
+│   ├── pixel_tv_preview.png                  # 1080p OLED-black Google Pixel TV hero banner
+│   ├── pixel_tv_boot.gif                     # Animated Google Pixel TV boot sequence preview
+│   └── pixel_tv_boot_stages.png              # 3-stage boot sequence storyboard (Orbs -> TV Emblem -> Lockup)
 ├── apps/
 │   ├── tv_anim_overlay/                      # System-wide Apple TV / Google TV Zoom + Fade RRO (16 framework-res transitions)
 │   ├── tv_ir_setup/                          # Offline BLE TV Remote IR Setup app (12 TV brands, D343BFC0..D343BFC4)
