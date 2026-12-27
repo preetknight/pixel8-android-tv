@@ -1,0 +1,145 @@
+#!/system/bin/sh
+# Unified "Google Pixel TV" 4K 60 FPS splash + subtle HDMI stereo chime + Cinema Fade helper.
+# Invoked by Keep4KHDR on Anker USB-C / HDMI reconnect (--hotplug) or manually (--preview).
+
+MODE="${1:---hotplug}"
+HPD_PATH="/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd"
+LINK_PATH="/sys/devices/platform/110f0000.drmdp/drm-displayport/link_status"
+CHIME_WAV="/data/adb/modules/dp_hdr10/boot_chime.wav"
+
+export BOOTCLASSPATH="${BOOTCLASSPATH:-/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.bt/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.connectivity/javalib/framework-connectivity.jar:/apex/com.android.connectivity/javalib/framework-connectivity-t.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.nfcservices/javalib/framework-nfc.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.wifi/javalib/framework-wifi.jar}:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
+export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
+
+dp_up() {
+    [ "$(cat "$HPD_PATH" 2>/dev/null)" = "1" ] && [ "$(cat "$LINK_PATH" 2>/dev/null)" = "1" ]
+}
+
+# Acquire exclusive lock (mkdir is atomic on tmpfs)
+if ! mkdir /dev/boot_splash_lock 2>/dev/null; then
+    exit 0
+fi
+
+MUTE_PID=""
+cleanup() {
+    rm -f /dev/boot_splash_mute
+    [ -n "$MUTE_PID" ] && wait "$MUTE_PID" 2>/dev/null
+    setprop service.bootanim.exit 1 2>/dev/null
+    rm -f /dev/boot_splash_active
+    rmdir /dev/boot_splash_lock 2>/dev/null
+}
+trap cleanup EXIT
+
+touch /dev/boot_splash_active /dev/boot_splash_mute
+HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+
+# Keep pure 0-nit OLED black curtain (DQE1 mute=2) active during HDMI 4K mode lock
+(
+    for _i in $(seq 1 80); do
+        [ ! -f /dev/boot_splash_mute ] && exit 0
+        if dp_up; then
+            insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
+        fi
+        sleep 0.2
+    done
+) &
+MUTE_PID=$!
+
+if [ "$MODE" = "--hotplug" ]; then
+    # Wake Pixel 8 if it was in Deep Sleep while unplugged
+    if dumpsys power 2>/dev/null | grep -qE "mWakefulness=(Asleep|Dozing)"; then
+        input keyevent 224 2>/dev/null
+        cmd window dismiss-keyguard 2>/dev/null
+    fi
+
+    # Wait up to 6s for Keep4KHDR to finish EDID HDR + HDMI audio + 4K@59.94Hz mode lock
+    for _w in $(seq 1 30); do
+        dp_up || exit 0
+        [ -f /dev/dp_mode_ready ] && break
+        sleep 0.2
+    done
+    dp_up || exit 0
+
+    # Ensure external display is enabled in DisplayManager before reading layerStack
+    for ext_id in $(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null); do
+        [ -n "$ext_id" ] && cmd display enable-display "$ext_id" >/dev/null 2>&1
+    done
+
+    # Wait up to 3s for external display layerStack to stabilize, then settle LG OLED 4K handshake (3.2s total)
+    SAVED_LS=""
+    for _s in $(seq 1 15); do
+        dp_up || exit 0
+        SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
+        if [ -n "$SAVED_LS" ] && [ "$SAVED_LS" != "1" ]; then
+            break
+        fi
+        sleep 0.2
+    done
+
+    # Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND black curtain (mute=1)
+    # so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE handshake (zero re-blank when mute=0 lifts!)
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+
+    # Wait for the NEW HDCP 2.2 completion for this hotplug (capped at 6.0s for non-HDCP TVs) + 1.8s settle
+    HDCP_DONE=0
+    for _h in $(seq 1 24); do
+        dp_up || exit 0
+        HDCP_NOW="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+        if [ "$HDCP_NOW" -gt "$HDCP_BEFORE" ] 2>/dev/null; then
+            HDCP_DONE=1
+            break
+        fi
+        /system/bin/sleep 0.25
+    done
+    dp_up || exit 0
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    if [ "$HDCP_DONE" = "1" ]; then
+        for _u in $(seq 1 7); do
+            dp_up || exit 0
+            /system/bin/sleep 0.25
+        done
+    fi
+else
+    dp_up || exit 0
+    SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+    /system/bin/sleep 0.15
+fi
+
+if [ -z "$SAVED_LS" ] || [ "$SAVED_LS" = "1" ]; then
+    SAVED_LS="2"
+fi
+
+dp_up || exit 0
+
+# Release mute guard loop & start synchronized 4K 60 FPS animation + subtle HDMI stereo chime
+rm -f /dev/boot_splash_mute
+wait "$MUTE_PID" 2>/dev/null
+MUTE_PID=""
+
+setprop service.bootanim.exit 0 2>/dev/null
+start bootanim 2>/dev/null
+# Launch chime in a detached subshell so SIGCHLD never interrupts sleep
+if [ -f "$CHIME_WAV" ]; then
+    ( app_process /system/bin Set4KHDR --play-wav "$CHIME_WAV" >/dev/null 2>&1 & )
+fi
+/system/bin/sleep 0.25
+dp_up || exit 0
+insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
+
+# Play full 5.4s animation (abort immediately if cable unplugged mid-splash!)
+for _p in $(seq 1 22); do
+    if ! dp_up; then
+        exit 0
+    fi
+    /system/bin/sleep 0.25
+done
+
+# Silky 50ms fade-out -> zero-blink layerStack restore -> 132ms Cinema Fade directly into launcher
+insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+setprop service.bootanim.exit 1 2>/dev/null
+/system/bin/sleep 0.3
+if dp_up; then
+    app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
+    /system/bin/sleep 0.1
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
+fi

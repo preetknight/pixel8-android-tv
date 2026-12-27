@@ -1,6 +1,17 @@
 #!/system/bin/sh
 
 if [ "$1" != "--watch" ]; then
+# 0. Lock USB-C port0 to sink-only early at boot:
+#    Prevents Pixel 8 from entering 5V OTG source mode & holding xhci-hcd-exynos wakelock when the wall
+#    power socket (TV + PD charger) is turned off -> allows true hardware Deep Sleep instead of ~235 mA drain.
+#    chmod 644 stops android.hardware.usb-service from resetting port_type back to dual; wall power ON auto-wakes cleanly.
+if [ -e /sys/class/typec/port0/port_type ]; then
+    chmod 644 /sys/class/typec/port0/port_type 2>/dev/null
+    if [ "$(cat /sys/class/typec/port0/port_type 2>/dev/null)" != "dual source [sink]" ]; then
+        echo sink > /sys/class/typec/port0/port_type 2>/dev/null
+    fi
+fi
+
 # 1. Wait for system boot completed
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 1
@@ -86,6 +97,13 @@ fi
 settings put secure charge_optimization_mode 0
 echo 55 > /sys/devices/platform/google,charger/charge_start_level 2>/dev/null
 echo 60 > /sys/devices/platform/google,charger/charge_stop_level 2>/dev/null
+# - Re-verify USB-C port0 sink-only lock in case port0 initialized after late_start
+if [ -e /sys/class/typec/port0/port_type ]; then
+    chmod 644 /sys/class/typec/port0/port_type 2>/dev/null
+    if [ "$(cat /sys/class/typec/port0/port_type 2>/dev/null)" != "dual source [sink]" ]; then
+        echo sink > /sys/class/typec/port0/port_type 2>/dev/null
+    fi
+fi
 # - Zero internal screen brightness to reduce heat & power draw
 settings put system screen_brightness_mode 0
 settings put system screen_brightness 0
@@ -98,6 +116,21 @@ rmmod goodix_brl_touch 2>/dev/null
 if [ -e /sys/bus/platform/drivers/goodix_ts/goodix_ts.0 ]; then
     echo -n goodix_ts.0 > /sys/bus/platform/drivers/goodix_ts/unbind 2>/dev/null
 fi
+
+# 12b. Permanently block background Android A/B OS OTAs (prevents silent slot switch from wiping Magisk root & HWC/kernel patches;
+#      Play Store app updates continue working normally)
+stop update_engine 2>/dev/null
+settings put global ota_disable_automatic_update 1 2>/dev/null
+pm disable com.google.android.factoryota >/dev/null 2>&1
+for comp in \
+    com.google.android.gms/.update.SystemUpdateService \
+    com.google.android.gms/.update.SystemUpdateGcmTaskService \
+    com.google.android.gms/.update.SystemUpdatePersistentListenerService \
+    com.google.android.gms/.update.SystemUpdateActivity \
+    com.google.android.gms/.update.OtaSuggestionActivity \
+    com.google.android.gms/.update.phone.PopupDialog; do
+    pm disable "$comp" >/dev/null 2>&1
+done
 fi
 
 # 13. Background watcher daemon:
@@ -138,20 +171,28 @@ while true; do
         echo -n goodix_ts.0 > /sys/bus/platform/drivers/goodix_ts/unbind 2>/dev/null
     fi
 
+    # Keep A/B OTA update_engine stopped so no silent OS update can overwrite Magisk root / kernel / HWC
+    if [ "$(getprop init.svc.update_engine 2>/dev/null)" = "running" ]; then
+        stop update_engine 2>/dev/null
+    fi
+
     # Explicitly ensure any connected external displays are enabled and synced to 4K mirroring
-    ext_ids=$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)
-    for id in $ext_ids; do
-        if [ -n "$id" ]; then
-            cmd display enable-display "$id" >/dev/null 2>&1
-            # Self-heal boot race where DisplayManager stays on stale 1920x1080 (0 HWC layers / black screen)
-            if cmd display get-displays --type external 2>/dev/null | grep -q "real 1920 x 1080" && \
-               dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "activeMode=.*resolution=3840x2160"; then
-                cmd display disable-display "$id" >/dev/null 2>&1
-                sleep 0.5
+    # (Skip display bounce while 4k_hdr_dp.sh's boot splash is active to avoid redundant 4K->1080p->4K resync)
+    if [ ! -f /dev/boot_splash_active ]; then
+        ext_ids=$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)
+        for id in $ext_ids; do
+            if [ -n "$id" ]; then
                 cmd display enable-display "$id" >/dev/null 2>&1
+                # Self-heal boot race where DisplayManager stays on stale 1920x1080 (0 HWC layers / black screen)
+                if cmd display get-displays --type external 2>/dev/null | grep -q "real 1920 x 1080" && \
+                   dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "activeMode=.*resolution=3840x2160"; then
+                    cmd display disable-display "$id" >/dev/null 2>&1
+                    sleep 0.5
+                    cmd display enable-display "$id" >/dev/null 2>&1
+                fi
             fi
-        fi
-    done
+        done
+    fi
 
     # Self-healing HideStatusBar: re-bind automatically after any system_server / SystemUI restart
     if [ -n "$(pidof com.android.systemui 2>/dev/null)" ] && \

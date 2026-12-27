@@ -68,6 +68,8 @@ typedef signed long        s64;
 #define REL_Y               0x01
 #define REL_WHEEL           0x08
 
+#define KEY_TAB             15
+#define KEY_LEFTSHIFT       42
 #define KEY_UP              103
 #define KEY_LEFT            105
 #define KEY_RIGHT           106
@@ -75,6 +77,7 @@ typedef signed long        s64;
 #define KEY_MUTE            113
 #define KEY_VOLUMEDOWN      114
 #define KEY_VOLUMEUP        115
+#define KEY_POWER           116
 #define KEY_BACK            158
 #define KEY_HOMEPAGE        172
 #define KEY_UNKNOWN         240
@@ -225,6 +228,17 @@ static void emit_syn(int ufd) {
     emit_ev(ufd, EV_SYN, SYN_REPORT, 0);
 }
 
+/* Android 17 (CP4A) CursorInputMapper applies Rotation270 to uinput mice on rotated display 0 (user_rotation=1),
+ * mapping +REL_X -> TV Down (+Y) and +REL_Y -> TV Left (-X). Apply exact inverse (+90 deg) so D-Pad Right/Left/Down/Up
+ * move the TV cursor Right (+X), Left (-X), Down (+Y), and Up (-Y) respectively. */
+static void emit_move(int ufd, int dx, int dy) {
+    int rel_x = dy;
+    int rel_y = -dx;
+    if (rel_x != 0) emit_ev(ufd, EV_REL, REL_X, rel_x);
+    if (rel_y != 0) emit_ev(ufd, EV_REL, REL_Y, rel_y);
+    if (rel_x != 0 || rel_y != 0) emit_syn(ufd);
+}
+
 static int create_uinput_mouse(void) {
     const char path[] = "/dev/uinput";
     int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_WRONLY | O_NONBLOCK | O_CLOEXEC, 0);
@@ -307,6 +321,73 @@ static int find_remote_evdev(void) {
 
 static int find_gpio_keys_evdev(void) {
     return find_evdev_by_name("gpio_keys");
+}
+
+static int spa_flag_present(void) {
+    const char path[] = "/dev/in_spa_settings";
+    int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_RDONLY | O_CLOEXEC, 0);
+    if (fd >= 0) {
+        sys1(SYS_close, (u64)fd);
+        return 1;
+    }
+    return 0;
+}
+
+static int create_uinput_spa_kbd(void) {
+    const char path[] = "/dev/uinput";
+    int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_WRONLY | O_NONBLOCK | O_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    sys3(SYS_ioctl, (u64)fd, UI_SET_EVBIT, EV_KEY);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_TAB);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_LEFTSHIFT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_UP);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_DOWN);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_LEFT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_RIGHT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_SELECT);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_BACK);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_HOMEPAGE);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_MUTE);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_VOLUMEDOWN);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_VOLUMEUP);
+    sys3(SYS_ioctl, (u64)fd, UI_SET_KEYBIT, KEY_POWER);
+
+    struct uinput_setup usetup;
+    zero_mem(&usetup, sizeof(usetup));
+    usetup.id.bustype = BUS_VIRTUAL;
+    usetup.id.vendor  = 0x18d1;
+    usetup.id.product = 0x9998;
+    usetup.id.version = 1;
+    const char kname[] = "TV Settings Assist";
+    copy_str(usetup.name, kname, sizeof(usetup.name));
+
+    if (sys3(SYS_ioctl, (u64)fd, UI_DEV_SETUP, (u64)&usetup) < 0) {
+        sys1(SYS_close, (u64)fd);
+        return -1;
+    }
+    if (sys2(SYS_ioctl, (u64)fd, UI_DEV_CREATE) < 0) {
+        sys1(SYS_close, (u64)fd);
+        return -1;
+    }
+    sleep_ms(60);
+    return fd;
+}
+
+static void enter_spa_mode(int rfd, int *sfd, int *spa_on) {
+    if (*spa_on) return;
+    int fd = create_uinput_spa_kbd();
+    if (fd < 0) return;
+    sys3(SYS_ioctl, (u64)rfd, EVIOCGRAB, 1);
+    *sfd = fd;
+    *spa_on = 1;
+}
+
+static void exit_spa_mode(int rfd, int *sfd, int *spa_on) {
+    if (!*spa_on) return;
+    sys3(SYS_ioctl, (u64)rfd, EVIOCGRAB, 0);
+    destroy_uinput_mouse(sfd);
+    *spa_on = 0;
 }
 
 static void enter_mouse_mode(int rfd, int *ufd, int *mouse_on) {
@@ -449,6 +530,8 @@ void _start(void) {
 
         int ufd = -1;
         int mouse_on = 0;
+        int sfd = -1;
+        int spa_on = 0;
 
         int dir_up = 0, dir_down = 0, dir_left = 0, dir_right = 0;
         int scroll_up = 0, scroll_down = 0;
@@ -460,6 +543,16 @@ void _start(void) {
         u32 last_msc = 0;
 
         for (;;) {
+            /* Sync Settings Compose (SpaActivity) TAB-navigation assist cleanly */
+            if (!mouse_on) {
+                int want_spa = spa_flag_present();
+                if (want_spa && !spa_on) {
+                    enter_spa_mode(rfd, &sfd, &spa_on);
+                } else if (!want_spa && spa_on) {
+                    exit_spa_mode(rfd, &sfd, &spa_on);
+                }
+            }
+
             struct pollfd pfds[2];
             u64 nfds = 1;
             pfds[0].fd = rfd;
@@ -478,6 +571,11 @@ void _start(void) {
             if (moving) {
                 ts.tv_sec = 0;
                 ts.tv_nsec = 16000000LL; /* 16ms = ~60fps smooth motion */
+                pts = &ts;
+            } else if (!mouse_on) {
+                /* Lightweight check while remote is awake so /dev/in_spa_settings engages/disengages in <=200ms */
+                ts.tv_sec = 0;
+                ts.tv_nsec = 200000000LL;
                 pts = &ts;
             }
 
@@ -526,6 +624,7 @@ void _start(void) {
                             scroll_up = scroll_down = 0;
                             exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
                         } else {
+                            if (spa_on) exit_spa_mode(rfd, &sfd, &spa_on);
                             enter_mouse_mode(rfd, &ufd, &mouse_on);
                         }
                         continue;
@@ -541,6 +640,7 @@ void _start(void) {
                                 scroll_up = scroll_down = 0;
                                 exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
                             } else {
+                                if (spa_on) exit_spa_mode(rfd, &sfd, &spa_on);
                                 enter_mouse_mode(rfd, &ufd, &mouse_on);
                             }
                             continue;
@@ -561,6 +661,41 @@ void _start(void) {
                                     launch_app("com.nuvio.tv/.launcher.AppIconDefault");
                                 }
                             }
+                        } else if (spa_on && sfd >= 0) {
+                            /* On Android Settings Compose SpaActivity: map Down -> TAB and Up -> Shift+TAB
+                             * so D-Pad scrolls smoothly through every row and NEVER gets trapped in TopAppBar! */
+                            if (ev.code == KEY_DOWN) {
+                                if (ev.value == 1 || ev.value == 2) {
+                                    emit_ev(sfd, EV_KEY, KEY_TAB, 1);
+                                    emit_syn(sfd);
+                                    emit_ev(sfd, EV_KEY, KEY_TAB, 0);
+                                    emit_syn(sfd);
+                                }
+                            } else if (ev.code == KEY_UP) {
+                                if (ev.value == 1 || ev.value == 2) {
+                                    emit_ev(sfd, EV_KEY, KEY_LEFTSHIFT, 1);
+                                    emit_syn(sfd);
+                                    emit_ev(sfd, EV_KEY, KEY_TAB, 1);
+                                    emit_syn(sfd);
+                                    emit_ev(sfd, EV_KEY, KEY_TAB, 0);
+                                    emit_syn(sfd);
+                                    emit_ev(sfd, EV_KEY, KEY_LEFTSHIFT, 0);
+                                    emit_syn(sfd);
+                                }
+                            } else if (ev.code == KEY_HOMEPAGE && ev.value == 1) {
+                                emit_ev(sfd, EV_KEY, KEY_HOMEPAGE, 1);
+                                emit_syn(sfd);
+                                emit_ev(sfd, EV_KEY, KEY_HOMEPAGE, 0);
+                                emit_syn(sfd);
+                                sleep_ms(20);
+                                exit_spa_mode(rfd, &sfd, &spa_on);
+                            } else if (ev.code == KEY_LEFT || ev.code == KEY_RIGHT ||
+                                       ev.code == KEY_SELECT || ev.code == KEY_BACK ||
+                                       ev.code == KEY_MUTE || ev.code == KEY_VOLUMEUP ||
+                                       ev.code == KEY_VOLUMEDOWN || ev.code == KEY_POWER) {
+                                emit_ev(sfd, EV_KEY, ev.code, ev.value);
+                                emit_syn(sfd);
+                            }
                         }
                         last_msc = 0;
                         continue;
@@ -580,9 +715,7 @@ void _start(void) {
                             /* Gentle precision nudge on initial tap (Android scales REL units on 4K 640dpi) */
                             int dx = (dir_right - dir_left) * 3;
                             int dy = (dir_down - dir_up) * 3;
-                            if (dx != 0) emit_ev(ufd, EV_REL, REL_X, dx);
-                            if (dy != 0) emit_ev(ufd, EV_REL, REL_Y, dy);
-                            if (dx != 0 || dy != 0) emit_syn(ufd);
+                            emit_move(ufd, dx, dy);
                             s64 t = now_ms();
                             if (!was_moving) hold_start_ms = t;
                             last_tick_ms = t + 110; /* short pause after tap before continuous glide starts */
@@ -643,9 +776,7 @@ void _start(void) {
                     }
                     int dx = (dir_right - dir_left) * speed;
                     int dy = (dir_down - dir_up) * speed;
-                    if (dx != 0) emit_ev(ufd, EV_REL, REL_X, dx);
-                    if (dy != 0) emit_ev(ufd, EV_REL, REL_Y, dy);
-                    if (dx != 0 || dy != 0) emit_syn(ufd);
+                    emit_move(ufd, dx, dy);
                     last_tick_ms = t;
                 }
                 if ((scroll_up || scroll_down) && (t - last_scroll_ms >= 90)) {
@@ -662,6 +793,9 @@ void _start(void) {
         /* Clean up on remote disconnect */
         if (mouse_on) {
             exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
+        }
+        if (spa_on) {
+            exit_spa_mode(rfd, &sfd, &spa_on);
         }
         sys1(SYS_close, (u64)rfd);
         sleep_ms(1000);

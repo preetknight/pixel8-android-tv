@@ -192,7 +192,7 @@ void cleanup_module(void) {}
 __attribute__((section(".modinfo"), used))
 static const char modinfo_str[] =
     "license=GPL\0"
-    "vermagic=6.1.162-android14-11-gd7a0a08e0e15-ab16261946 SMP preempt mod_unload modversions aarch64\0"
+    "vermagic=6.1.172-android14-11-g685790ab5382-ab16614533 SMP preempt mod_unload modversions aarch64\0"
     "name=dp_hdr_hlg\0";
 
 struct modversion_info {

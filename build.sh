@@ -63,7 +63,23 @@ if [ -x "$BUILD_TOOLS/aapt2" ] && [ -f "$ANDROID_JAR" ]; then
   else
     cp build/ir_app/aligned.apk build/TvRemoteIrSetup.apk
   fi
+
+  # 5. Build Pixel TV Apple TV / Google TV Zoom+Fade Framework Transition Overlay (RRO)
+  if [ -d apps/tv_anim_overlay/res ]; then
+    rm -rf build/tv_anim_overlay && mkdir -p build/tv_anim_overlay/flat
+    "$BUILD_TOOLS/aapt2" compile --dir apps/tv_anim_overlay/res -o build/tv_anim_overlay/flat/
+    "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest apps/tv_anim_overlay/AndroidManifest.xml \
+      -o build/tv_anim_overlay/unsigned.apk build/tv_anim_overlay/flat/*.flat
+    "$BUILD_TOOLS/zipalign" -f 4 build/tv_anim_overlay/unsigned.apk build/tv_anim_overlay/aligned.apk
+    if [ -f "${HOME}/.android/debug.keystore" ]; then
+      "$BUILD_TOOLS/apksigner" sign --ks "${HOME}/.android/debug.keystore" \
+        --ks-pass pass:android --key-pass pass:android \
+        --out build/PixelTVAnimationsOverlay.apk build/tv_anim_overlay/aligned.apk
+    else
+      cp build/tv_anim_overlay/aligned.apk build/PixelTVAnimationsOverlay.apk
+    fi
+  fi
 fi
 
 echo "Build complete in ./build/:"
-ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr build/TvRemoteIrSetup.apk 2>/dev/null || ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr
+ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr build/TvRemoteIrSetup.apk build/PixelTVAnimationsOverlay.apk 2>/dev/null || ls -lh build/*.dex build/*.ko build/tv_mouse build/auto_hdr

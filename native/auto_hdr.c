@@ -22,6 +22,7 @@ typedef signed long        s64;
 /* Linux AArch64 syscall numbers */
 #define SYS_dup3            24
 #define SYS_fcntl           25
+#define SYS_unlinkat        35
 #define SYS_openat          56
 #define SYS_close           57
 #define SYS_pipe2           59
@@ -198,9 +199,18 @@ static int dp_link_up(void) {
     return b2[0] == '1';
 }
 
+static int boot_splash_active(void) {
+    s64 fd = sys4(SYS_openat, (u64)AT_FDCWD, (u64)"/dev/boot_splash_active", O_RDONLY | O_CLOEXEC, 0);
+    if (fd >= 0) {
+        sys1(SYS_close, (u64)fd);
+        return 1;
+    }
+    return 0;
+}
+
 /* Direct kernel module invocation via finit_module(2) — zero fork/exec/linker64 overhead! */
 static void run_ko(const char *path, const char *params) {
-    if (!dp_link_up()) return;
+    if (!dp_link_up() || boot_splash_active()) return;
     s64 fd = sys4(SYS_openat, (u64)AT_FDCWD, (u64)path, O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) return;
     sys3(SYS_finit_module, (u64)fd, (u64)(params ? params : ""), 0);
@@ -302,6 +312,7 @@ static s32 spawn_logcat(s64 *out_pid) {
             "CCodec:D",
             "starboard_media:I",
             "ActivityTaskManager:I",
+            "SpaLogMetricsProvider:D",
             "*:S",
             (char *)0
         };
@@ -416,6 +427,7 @@ static s64 g_hlg_probe_due_ms;
 static int g_was_down;
 static s64 g_hotplug_due_ms;
 static s64 g_idle_check_ms;
+static s64 g_spa_focus_due_ms;
 
 static char g_log_buf[8192];
 static u64 g_log_len;
@@ -883,6 +895,25 @@ static void process_log_line(const char *line, s64 now) {
         return;
     }
 
+    /* Jetpack Compose Settings (SpaActivity: App Info, All Apps, Special App Access) traps initial
+     * D-Pad focus in TopAppBar (DPAD_DOWN cannot escape). Mark /dev/in_spa_settings so tv_mouse maps
+     * D-Pad Up/Down to Shift+Tab/Tab while on SpaActivity, and send 3 spaced TABs after layout settles. */
+    if (str_find(line, "SpaLogMetricsProvider")) {
+        if (str_find(line, "PAGE_ENTER")) {
+            write_small_file("/dev/in_spa_settings", "1\n");
+            g_spa_focus_due_ms = now + 380;
+        } else if (str_find(line, "PAGE_LEAVE")) {
+            g_spa_focus_due_ms = 0;
+            sys3(SYS_unlinkat, (u64)AT_FDCWD, (u64)"/dev/in_spa_settings", 0);
+        }
+        return;
+    }
+
+    /* Safety cleanup: clear /dev/in_spa_settings whenever any non-SpaActivity screen displays */
+    if (str_find(line, "Displayed ") && !str_find(line, "SpaActivity")) {
+        sys3(SYS_unlinkat, (u64)AT_FDCWD, (u64)"/dev/in_spa_settings", 0);
+    }
+
     /* Fallback exit when returning directly to launcher */
     if (str_find(line, "Displayed com.preetknight.glasstv") ||
         str_find(line, "Displayed com.techgenius.tvoslauncher")) {
@@ -909,6 +940,33 @@ static void process_log_line(const char *line, s64 now) {
         }
         return;
     }
+}
+
+static void escape_spa_topappbar(void) {
+    /* Double-fork so grandchild sends 3 spaced KEYCODE_TABs (90ms apart so Compose never drops them) */
+    s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        s64 pid2 = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+        if (pid2 == 0) {
+            s64 dn = sys4(SYS_openat, (u64)AT_FDCWD, (u64)"/dev/null", O_WRONLY, 0);
+            if (dn >= 0) {
+                sys3(SYS_dup3, (u64)dn, 1, 0);
+                sys3(SYS_dup3, (u64)dn, 2, 0);
+                sys1(SYS_close, (u64)dn);
+            }
+            char *argv[] = {
+                "/system/bin/sh", "-c",
+                "/system/bin/input keyevent 61; /system/bin/sleep 0.09; /system/bin/input keyevent 61; /system/bin/sleep 0.09; /system/bin/input keyevent 61",
+                (char *)0
+            };
+            sys3(SYS_execve, (u64)argv[0], (u64)argv, (u64)g_envp);
+            sys1(SYS_exit, 127);
+        }
+        sys1(SYS_exit, 0);
+    }
+    s32 st = 0;
+    sys4(SYS_wait4, (u64)pid, (u64)&st, 0, 0);
 }
 
 static void drain_kmsg(s32 kmsg_fd, s64 now) {
@@ -1017,27 +1075,34 @@ static void tick_timers(s64 now) {
 
     /* 4. Hotplug / dp_enable self-heal (includes live TV-swap EDID HDR auto-detection!) */
     if (g_hotplug_due_ms > 0 && now >= g_hotplug_due_ms) {
-        g_hotplug_due_ms = 0;
-        if (dp_link_up() && g_curt == CURT_NONE) {
-            sync_edid_hdr_mask(1);
-            int sf = get_sf_hdr_mode();
-            if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
-                apply_pq(0, 0);
-                set_state_file(ST_PQ);
-            } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
-                apply_hlg(0, 0);
-                set_state_file(ST_HLG);
-            } else {
-                apply_sdr(0, 0);
-                set_state_file(ST_SDR);
+        if (boot_splash_active()) {
+            /* Defer hotplug InfoFrame sync until Google Pixel TV boot/reconnect splash finishes! */
+            g_hotplug_due_ms = now + 500;
+        } else {
+            g_hotplug_due_ms = 0;
+            if (dp_link_up() && g_curt == CURT_NONE) {
+                sync_edid_hdr_mask(1);
+                int sf = get_sf_hdr_mode();
+                if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
+                    apply_pq(0, 0);
+                    set_state_file(ST_PQ);
+                } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
+                    apply_hlg(0, 0);
+                    set_state_file(ST_HLG);
+                } else {
+                    apply_sdr(0, 0);
+                    set_state_file(ST_SDR);
+                }
             }
         }
     }
 
-    /* 5. Idle-only link check every 3s (NEVER calls dumpsys during active HDR10/HLG playback!) */
+    /* 5. Idle-only link check every 3s (NEVER calls dumpsys during active HDR10/HLG playback or splash!) */
     if (now >= g_idle_check_ms) {
         g_idle_check_ms = now + 3000;
-        if (!dp_link_up()) {
+        if (boot_splash_active()) {
+            /* Pause idle SF probes while boot/reconnect splash owns DQE1 */
+        } else if (!dp_link_up()) {
             g_was_down = 1;
         } else if (g_was_down) {
             g_was_down = 0;
@@ -1051,6 +1116,11 @@ static void tick_timers(s64 now) {
             }
         }
     }
+    /* 6. Auto-escape Jetpack Compose Settings (SpaActivity) TopAppBar D-Pad focus trap */
+    if (g_spa_focus_due_ms > 0 && now >= g_spa_focus_due_ms) {
+        g_spa_focus_due_ms = 0;
+        escape_spa_topappbar();
+    }
 }
 
 static s64 next_timeout_ms(s64 now) {
@@ -1060,6 +1130,7 @@ static s64 next_timeout_ms(s64 now) {
     if (g_hdr_probe_left > 0 && g_hdr_probe_due_ms < soonest) soonest = g_hdr_probe_due_ms;
     if (g_hlg_probe_pending && g_hlg_probe_due_ms < soonest) soonest = g_hlg_probe_due_ms;
     if (g_hotplug_due_ms > 0 && g_hotplug_due_ms < soonest) soonest = g_hotplug_due_ms;
+    if (g_spa_focus_due_ms > 0 && g_spa_focus_due_ms < soonest) soonest = g_spa_focus_due_ms;
     s64 diff = soonest - now;
     if (diff < 1) diff = 1;
     if (diff > 3000) diff = 3000;
@@ -1084,6 +1155,7 @@ static void c_main(u64 *sp) {
 
     load_cfg();
     g_edid_hdr_mask = -1;
+    sys3(SYS_unlinkat, (u64)AT_FDCWD, (u64)"/dev/in_spa_settings", 0);
 
     /* Sync initial display state & TV EDID HDR capability cleanly (no curtain on daemon startup) */
     if (dp_link_up()) {

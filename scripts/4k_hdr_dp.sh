@@ -29,18 +29,33 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
     fi
 fi
 
-# 2. Wait for Android boot to complete cleanly
+# 2. Hold pure 0-nit OLED black curtain (DQE1 mute=2) from the instant HDMI comes up until 4K@59.94Hz
+#    and the native "Google Pixel TV" boot animation are ready — prevents any pre-animation 1080p/launcher flash!
+touch /dev/boot_splash_active /dev/boot_splash_mute
+(
+    for _m in $(seq 1 120); do
+        [ ! -f /dev/boot_splash_mute ] && exit 0
+        if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+           [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+            insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
+        fi
+        sleep 0.25
+    done
+) &
+MUTE_GUARD_PID=$!
+
+# Wait for Android boot to complete cleanly (fast 0.25s poll minimizes pre-animation black time)
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
-    sleep 1
+    /system/bin/sleep 0.25
 done
-sleep 4
 
 # 3. Ensure DP link parameters (4-lane HBR3, 8bpc for 18Gbps HDMI 2.0 / 10 for 48Gbps HDMI 2.1)
 echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
 echo 8 > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
 
 # Only bounce HPD if external display does not already expose 3840x2160 modes
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&    ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160"; then
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160"; then
     echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
     sleep 1
     echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
@@ -51,26 +66,72 @@ fi
 if [ -x /data/local/tmp/auto_hdr ]; then
     /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
 fi
+HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
 
-sleep 1
 wm size 2160x3840 -d 0
 wm density 640 -d 0
 cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
 cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
 cmd window user-rotation -d 0 lock 1 2>/dev/null
 
-# 5. Tag initial SDR desktop as RGB Limited Range (Q=1) via Tensor G3 DQE1 hardware matrix
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] &&    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
-    insmod /data/local/tmp/dp_hdr_sdr.ko 2>/dev/null
-fi
-
-# 6. Start Keep4KHDR (maintains 4K@59.94Hz + powers off built-in OLED) and native auto_hdr daemon
-for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|/data/local/tmp/auto_hdr" | grep -v grep | awk '{print $2}'); do
+# 5. Start Keep4KHDR (--skip-first-hdr avoids a redundant 4K->1080p->4K mode bounce right after Set4KHDR!)
+kill -9 $(pidof auto_hdr) 2>/dev/null
+for p in $(/system/bin/ps -ef | grep -E "Keep4KHDR|auto_hdr" | grep -v grep | awk '{print $2}'); do
     kill -9 "$p" 2>/dev/null
 done
-export BOOTCLASSPATH="$(echo "$BOOTCLASSPATH" | sed 's/set_4k_hdr\.dex/keep_4k_hdr.dex/')"
-nohup app_process /system/bin Keep4KHDR >/data/local/tmp/keep4k.log 2>&1 </dev/null &
+KEEP_CP="$(echo "$BOOTCLASSPATH" | sed 's/set_4k_hdr\.dex/keep_4k_hdr.dex/')"
+BOOTCLASSPATH="$KEEP_CP" nohup app_process /system/bin Keep4KHDR --skip-first-hdr >/data/local/tmp/keep4k.log 2>&1 </dev/null &
+
+# 6. Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND the pure-black curtain (mute=1)
+#    so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE single handshake (zero mid-animation re-blank when mute=0 lifts!).
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
+    if [ -z "$SAVED_LS" ] || [ "$SAVED_LS" = "1" ]; then SAVED_LS="2"; fi
+    # Event-driven wait for NEW HDCP 2.2 handshake after mode switch (dp_hdcp_update_cp to 2), capped at 6.0s,
+    # then re-confirm mute=1 InfoFrames & settle 1.8s so LG OLED is 100% open with zero InfoFrame change on reveal!
+    HDCP_DONE=0
+    if grep -q "SUCCESS_MODES_CHANGED" /data/local/tmp/set4k.log 2>/dev/null; then
+        for _w in $(seq 1 24); do
+            HDCP_NOW="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+            if [ "$HDCP_NOW" -gt "$HDCP_BEFORE" ] 2>/dev/null; then
+                HDCP_DONE=1
+                break
+            fi
+            /system/bin/sleep 0.25
+        done
+        insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+        if [ "$HDCP_DONE" = "1" ]; then
+            /system/bin/sleep 1.8
+        fi
+    else
+        /system/bin/sleep 1.8
+    fi
+    rm -f /dev/boot_splash_mute
+    wait "$MUTE_GUARD_PID" 2>/dev/null
+    setprop service.bootanim.exit 0 2>/dev/null
+    start bootanim 2>/dev/null
+    # Launch chime in a detached subshell so its SIGCHLD never interrupts busybox ash sleep!
+    if [ -f /data/adb/modules/dp_hdr10/boot_chime.wav ]; then
+        ( app_process /system/bin Set4KHDR --play-wav /data/adb/modules/dp_hdr10/boot_chime.wav >/dev/null 2>&1 & )
+    fi
+    /system/bin/sleep 0.25
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
+    /system/bin/sleep 5.6
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+    setprop service.bootanim.exit 1 2>/dev/null
+    /system/bin/sleep 0.3
+    app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
+    /system/bin/sleep 0.1
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
+else
+    rm -f /dev/boot_splash_mute
+fi
+rm -f /dev/boot_splash_active
+
+# 7. Start native auto_hdr daemon (HDR10 PQ / HLG / SDR InfoFrames + Cinema Fade)
 nohup /data/local/tmp/auto_hdr.sh >/dev/null 2>&1 </dev/null &

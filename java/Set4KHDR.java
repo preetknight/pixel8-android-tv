@@ -94,8 +94,128 @@ public class Set4KHDR {
         }
     }
 
+    static int readLe16(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8);
+    }
+
+    static int readLe32(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8)
+                | ((b[o + 2] & 0xFF) << 16) | ((b[o + 3] & 0xFF) << 24);
+    }
+
+    static void playWav(String path) throws Throwable {
+        File f = new File(path);
+        if (!f.exists() || f.length() < 44) {
+            System.out.println("playWav: missing/invalid WAV " + path);
+            return;
+        }
+        byte[] wav = new byte[(int) f.length()];
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int got = 0;
+            while (got < wav.length) {
+                int r = fis.read(wav, got, wav.length - got);
+                if (r < 0) break;
+                got += r;
+            }
+        }
+        if (wav[0] != 'R' || wav[1] != 'I' || wav[2] != 'F' || wav[3] != 'F'
+                || wav[8] != 'W' || wav[9] != 'A' || wav[10] != 'V' || wav[11] != 'E') {
+            System.out.println("playWav: not a RIFF/WAVE file");
+            return;
+        }
+        int channels = 2;
+        int sampleRate = 48000;
+        int dataOff = -1;
+        int dataLen = 0;
+        int pos = 12;
+        while (pos + 8 <= wav.length) {
+            int sz = readLe32(wav, pos + 4);
+            if (sz < 0 || pos + 8 + sz > wav.length) break;
+            if (wav[pos] == 'f' && wav[pos + 1] == 'm' && wav[pos + 2] == 't' && wav[pos + 3] == ' ' && sz >= 16) {
+                channels = readLe16(wav, pos + 10);
+                sampleRate = readLe32(wav, pos + 12);
+            } else if (wav[pos] == 'd' && wav[pos + 1] == 'a' && wav[pos + 2] == 't' && wav[pos + 3] == 'a') {
+                dataOff = pos + 8;
+                dataLen = sz;
+                break;
+            }
+            pos += 8 + sz + (sz & 1);
+        }
+        if (dataOff < 0 || dataLen <= 0) {
+            System.out.println("playWav: no data chunk");
+            return;
+        }
+
+        int channelMask = (channels == 1) ? 4 : 12; // CHANNEL_OUT_MONO : CHANNEL_OUT_STEREO
+        int encoding = 2; // ENCODING_PCM_16BIT
+
+        Class<?> aaCls = Class.forName("android.media.AudioAttributes");
+        Class<?> aaBuilderCls = Class.forName("android.media.AudioAttributes$Builder");
+        Object aaBuilder = aaBuilderCls.getConstructor().newInstance();
+        aaBuilderCls.getMethod("setUsage", int.class).invoke(aaBuilder, 1);       // USAGE_MEDIA -> routes to HDMI
+        aaBuilderCls.getMethod("setContentType", int.class).invoke(aaBuilder, 4); // CONTENT_TYPE_SONIFICATION
+        Object aa = aaBuilderCls.getMethod("build").invoke(aaBuilder);
+
+        Class<?> afCls = Class.forName("android.media.AudioFormat");
+        Class<?> afBuilderCls = Class.forName("android.media.AudioFormat$Builder");
+        Object afBuilder = afBuilderCls.getConstructor().newInstance();
+        afBuilderCls.getMethod("setEncoding", int.class).invoke(afBuilder, encoding);
+        afBuilderCls.getMethod("setSampleRate", int.class).invoke(afBuilder, sampleRate);
+        afBuilderCls.getMethod("setChannelMask", int.class).invoke(afBuilder, channelMask);
+        Object af = afBuilderCls.getMethod("build").invoke(afBuilder);
+
+        Class<?> atCls = Class.forName("android.media.AudioTrack");
+        int minBuf = (Integer) atCls.getMethod("getMinBufferSize", int.class, int.class, int.class)
+                .invoke(null, sampleRate, channelMask, encoding);
+        int bufSize = Math.max(minBuf * 2, 16384);
+
+        Class<?> atBuilderCls = Class.forName("android.media.AudioTrack$Builder");
+        Object atBuilder = atBuilderCls.getConstructor().newInstance();
+        atBuilderCls.getMethod("setAudioAttributes", aaCls).invoke(atBuilder, aa);
+        atBuilderCls.getMethod("setAudioFormat", afCls).invoke(atBuilder, af);
+        atBuilderCls.getMethod("setBufferSizeInBytes", int.class).invoke(atBuilder, bufSize);
+        atBuilderCls.getMethod("setTransferMode", int.class).invoke(atBuilder, 1); // MODE_STREAM
+        Object track = atBuilderCls.getMethod("build").invoke(atBuilder);
+
+        Method writeMethod = atCls.getMethod("write", byte[].class, int.class, int.class);
+        atCls.getMethod("play").invoke(track);
+
+        // Pre-roll 300ms digital silence so HDMI audio receiver wakes smoothly without clipping note 1
+        int frameBytes = channels * 2;
+        int preBytes = ((sampleRate * 300) / 1000) * frameBytes;
+        byte[] silence = new byte[4096];
+        for (int rem = preBytes; rem > 0; ) {
+            int chunk = Math.min(rem, silence.length);
+            writeMethod.invoke(track, silence, 0, chunk);
+            rem -= chunk;
+        }
+        // Stream the chime PCM payload
+        int written = 0;
+        while (written < dataLen) {
+            int chunk = Math.min(4096, dataLen - written);
+            int res = (Integer) writeMethod.invoke(track, wav, dataOff + written, chunk);
+            if (res <= 0) break;
+            written += res;
+        }
+        // Trailing 200ms silence so AudioFlinger drains the stereo reverb tail cleanly
+        int tailBytes = ((sampleRate * 200) / 1000) * frameBytes;
+        for (int rem = tailBytes; rem > 0; ) {
+            int chunk = Math.min(rem, silence.length);
+            writeMethod.invoke(track, silence, 0, chunk);
+            rem -= chunk;
+        }
+        atCls.getMethod("stop").invoke(track);
+        atCls.getMethod("release").invoke(track);
+        System.out.println("playWav: played " + written + " PCM bytes (" + sampleRate + "Hz " + channels + "ch)");
+    }
+
     public static void main(String[] args) {
         try {
+            if (args != null && args.length >= 2 && "--play-wav".equals(args[0])) {
+                playWav(args[1]);
+                System.exit(0);
+            }
+
             System.loadLibrary("android_servers");
             Class<?> dc = Class.forName("com.android.server.display.DisplayControl");
             Class<?> ibinderCls = Class.forName("android.os.IBinder");
@@ -105,6 +225,24 @@ public class Set4KHDR {
             Method getIds = dc.getDeclaredMethod("getPhysicalDisplayIds");
             long[] ids = (long[]) getIds.invoke(null);
             Method getToken = dc.getDeclaredMethod("getPhysicalDisplayToken", long.class);
+
+            if (args != null && args.length >= 2 && "--restore-ls".equals(args[0])) {
+                int targetStack = Integer.parseInt(args[1]);
+                Class<?> txCls = Class.forName("android.view.SurfaceControl$Transaction");
+                Method setStack = txCls.getMethod("setDisplayLayerStack", ibinderCls, int.class);
+                Method apply = txCls.getMethod("apply");
+                for (long id : ids) {
+                    if (id != INTERNAL_ID) {
+                        Object token = getToken.invoke(null, id);
+                        Object tx = txCls.getConstructor().newInstance();
+                        setStack.invoke(tx, token, targetStack);
+                        apply.invoke(tx);
+                        System.out.println("Restored layerStack=" + targetStack + " on display " + id);
+                    }
+                }
+                return;
+            }
+
             Method getSpecs = sc.getDeclaredMethod("getDesiredDisplayModeSpecs", ibinderCls);
             Method setSpecs = sc.getDeclaredMethod("setDesiredDisplayModeSpecs", ibinderCls, Array.newInstance(specsCls, 0).getClass());
             Method overrideHdr = dc.getDeclaredMethod("overrideHdrTypes", ibinderCls, int[].class);
@@ -118,7 +256,7 @@ public class Set4KHDR {
                 if (id != INTERNAL_ID) {
                     Object token = getToken.invoke(null, id);
                     overrideHdr.invoke(null, token, hdrTypes);
-                    Thread.sleep(1000);
+                    Thread.sleep(300);
 
                     Object dynInfo = getDynInfo.invoke(null, id);
                     int targetMode = (dynInfo != null) ? findBestModeId(dynInfo) : 0;
@@ -135,8 +273,6 @@ public class Set4KHDR {
                     Array.set(specsArray, 0, specs);
                     Object res = setSpecs.invoke(null, token, specsArray);
                     System.out.println("setDesiredDisplayModeSpecs (mode " + targetMode + ") result: " + res);
-                    Thread.sleep(1000);
-                    System.out.println("After 1s specs: " + getSpecs.invoke(null, token));
                 }
             }
         } catch (Throwable t) {

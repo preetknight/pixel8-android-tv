@@ -10,7 +10,9 @@ bit 0 = HDR10, bit 1 = HLG, 0 = SDR-only TV -> automatic HDR->SDR tone-mapping).
 Usage:
     python3 patch_hwc_hdr10.py <stock_libexynosdisplay.so> <patched_libexynosdisplay.so>
 
-Target build: Android 17 CP3A.261005.005 (shiba, RX PT_LOAD vaddr=0x84000 filesz=0x1329a0)
+Target builds (auto-detected by RX PT_LOAD filesz):
+  - Android 17 CP3A.261005.005 (shiba, RX PT_LOAD vaddr=0x84000 filesz=0x1329a0)
+  - Android 17 CP4A.261205.008.B2 (shiba, RX PT_LOAD vaddr=0x84000 filesz=0x12fc30)
 """
 import os
 import re
@@ -18,6 +20,57 @@ import struct
 import subprocess
 import sys
 import tempfile
+
+PROFILES = {
+    0x1329A0: {
+        "name": "CP3A.261005.005",
+        "rx_new_sz": 0x132E00,
+        "c1": 0x1B69A0, "c1_end": 0x1B6A00,
+        "c2": 0x1B6A00, "c2_end": 0x1B6A90,
+        "c3": 0x1B6A90, "c3_end": 0x1B6B60,
+        "c4": 0x1B6B60, "c4_end": 0x1B6BD0,
+        "c5": 0x1B6BD0, "c5_end": 0x1B6C10,
+        "c6": 0x1B6C10, "c6_end": 0x1B6C50,
+        "helper": 0x1B6C60, "prop_str": 0x1B6C80,
+        "plt_prop_get_int32": 0x1AF998,
+        "plt_cm_get_render_intents": 0x1B5578,
+        "plt_cm_set_cm_intent": 0x1B5590,
+        "plt_cm_set_cm": 0x1B5560,
+        "hdr_fallthrough": 0xBAB78, "hdr_fallthrough_dst": 0xBABAC,
+        "hdr_count_hook": 0xBABD4, "hdr_count_ret": 0xBABD8,
+        "hdr_fill_hook": 0xBAB84, "hdr_fill_ok": 0xBAB60, "hdr_fill_err": 0xBABA4,
+        "ext_get_cm_hook": 0x17C394,
+        "ext_get_ri_hook": 0x17C3B4,
+        "ext_set_cm_ri_hook": 0x17C3C4,
+        "ext_set_cm_hook": 0x17C3A4,
+        "ext_hdr_exc": 0x10BEF0,
+        "meta_tbz": 0xCB40C,
+    },
+    0x12FC30: {
+        "name": "CP4A.261205.008.B2",
+        "rx_new_sz": 0x130000,
+        "c1": 0x1B3C40, "c1_end": 0x1B3CA0,
+        "c2": 0x1B3CA0, "c2_end": 0x1B3D30,
+        "c3": 0x1B3D30, "c3_end": 0x1B3E00,
+        "c4": 0x1B3E00, "c4_end": 0x1B3E70,
+        "c5": 0x1B3E70, "c5_end": 0x1B3EB0,
+        "c6": 0x1B3EB0, "c6_end": 0x1B3EF0,
+        "helper": 0x1B3EF0, "prop_str": 0x1B3F10,
+        "plt_prop_get_int32": 0x1ACC10,
+        "plt_cm_get_render_intents": 0x1B2808,
+        "plt_cm_set_cm_intent": 0x1B2820,
+        "plt_cm_set_cm": 0x1B27F0,
+        "hdr_fallthrough": 0xBA938, "hdr_fallthrough_dst": 0xBA96C,
+        "hdr_count_hook": 0xBA994, "hdr_count_ret": 0xBA998,
+        "hdr_fill_hook": 0xBA944, "hdr_fill_ok": 0xBA920, "hdr_fill_err": 0xBA964,
+        "ext_get_cm_hook": 0x17A914,
+        "ext_get_ri_hook": 0x17A934,
+        "ext_set_cm_ri_hook": 0x17A944,
+        "ext_set_cm_hook": 0x17A924,
+        "ext_hdr_exc": 0x10AAC0,
+        "meta_tbz": 0xCB2FC,
+    },
+}
 
 
 def asm_at(code: str) -> bytes:
@@ -63,30 +116,31 @@ def main() -> None:
     with open(src_path, "rb") as f:
         data = bytearray(f.read())
 
-    # 0. Bump RX PT_LOAD (vaddr=0x84000) filesz/memsz from 0x1329a0 -> 0x132e00 (stays within 0x1b7000 page)
+    # 0. Auto-detect build profile from RX PT_LOAD (vaddr=0x84000) and bump filesz/memsz into page slack
     e_phoff = struct.unpack_from("<Q", data, 32)[0]
     e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
-    bumped = False
+    p = None
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
         p_type, _flags, _off, p_vaddr, _paddr, p_filesz, p_memsz, _align = struct.unpack_from(
             "<IIQQQQQQ", data, off
         )
         if p_type == 1 and p_vaddr == 0x84000:
-            if p_filesz != 0x1329A0 or p_memsz != 0x1329A0:
+            if p_filesz != p_memsz or p_filesz not in PROFILES:
                 raise RuntimeError(
-                    f"Unexpected RX PT_LOAD size 0x{p_filesz:x}/0x{p_memsz:x} — offsets are specific to CP3A.261005.005"
+                    f"Unexpected RX PT_LOAD size 0x{p_filesz:x}/0x{p_memsz:x} — supported: {[hex(k) for k in PROFILES]}"
                 )
-            struct.pack_into("<QQ", data, off + 32, 0x132E00, 0x132E00)
-            bumped = True
-            print("Bumped RX PT_LOAD filesz/memsz -> 0x132e00")
-    assert bumped, "RX PT_LOAD segment at 0x84000 not found"
+            p = PROFILES[p_filesz]
+            struct.pack_into("<QQ", data, off + 32, p["rx_new_sz"], p["rx_new_sz"])
+            print(f"Detected {p['name']}; bumped RX PT_LOAD filesz/memsz -> 0x{p['rx_new_sz']:x}")
+    assert p is not None, "RX PT_LOAD segment at 0x84000 not found"
 
-    # Helper @ 0x1B6C60: get_dp_hdr_mask() -> w0 = property_get_int32("vendor.display.dp_hdr_mask", 3) & 3
+    # Helper: get_dp_hdr_mask() -> w0 = property_get_int32("vendor.display.dp_hdr_mask", 3) & 3
     # bit 0 = HDR10 PQ, bit 1 = HLG, 0 = SDR-only TV (forces automatic SurfaceFlinger HDR->SDR tone-mapping!)
-    HELPER_ADDR = 0x1B6C60
-    PROP_STR_ADDR = 0x1B6C80
+    HELPER_ADDR = p["helper"]
+    PROP_STR_ADDR = p["prop_str"]
     prop_bytes = b"vendor.display.dp_hdr_mask\x00"
+    assert all(b == 0 for b in data[p["c1"] : PROP_STR_ADDR + len(prop_bytes)]), "Code cave region is not zero!"
     data[PROP_STR_ADDR : PROP_STR_ADDR + len(prop_bytes)] = prop_bytes
 
     helper = bytearray(
@@ -102,25 +156,24 @@ def main() -> None:
             """
         )
     )
-    # adr x0 @ HELPER_ADDR+4 -> PROP_STR_ADDR = 0x1B6C80 - 0x1B6C64 = 28 bytes!
     assert (HELPER_ADDR + 4 + 28) == PROP_STR_ADDR
-    helper[12:16] = bl_insn(HELPER_ADDR + 12, 0x1AF998)  # property_get_int32@plt
+    helper[12:16] = bl_insn(HELPER_ADDR + 12, p["plt_prop_get_int32"])
     assert HELPER_ADDR + len(helper) <= PROP_STR_ADDR
     data[HELPER_ADDR : HELPER_ADDR + len(helper)] = helper
 
-    # 1. ExynosDisplay::getHdrCapabilities (0xbaa80)
+    # 1. ExynosDisplay::getHdrCapabilities
     # Fall through when external DP updateHdrCapabilities() returns non-zero;
     # dynamically report [HAL_HDR_HDR10(2), HAL_HDR_HLG(3)] based on vendor.display.dp_hdr_mask (0 -> 0 types!)
-    data[0xBAB78:0xBAB84] = (
+    ft = p["hdr_fallthrough"]
+    data[ft : ft + 12] = (
         (0xD503201F).to_bytes(4, "little")
         + (0x2A1F03E0).to_bytes(4, "little")
-        + b_insn(0xBAB80, 0xBABAC)
+        + b_insn(ft + 8, p["hdr_fallthrough_dst"])
     )
-    data[0xBABD4:0xBABD8] = b_insn(0xBABD4, 0x1B69A0)
-    data[0xBAB84:0xBAB88] = b_insn(0xBAB84, 0x1B6A00)
+    data[p["hdr_count_hook"] : p["hdr_count_hook"] + 4] = b_insn(p["hdr_count_hook"], p["c1"])
+    data[p["hdr_fill_hook"] : p["hdr_fill_hook"] + 4] = b_insn(p["hdr_fill_hook"], p["c2"])
 
-    # c1 @ 0x1B69A0: count query (outTypes == NULL)
-    # Preserves w0=0 (return code) and callee-saved x19..x24; only intercepts when w8 == 0 (External Display)
+    # c1: count query (outTypes == NULL)
     c1 = bytearray(
         asm_at(
             """
@@ -147,12 +200,12 @@ def main() -> None:
             """
         )
     )
-    c1[4:8] = bl_insn(0x1B69A0 + 4, HELPER_ADDR)
-    c1[-4:] = b_insn(0x1B69A0 + len(c1) - 4, 0xBABD8)
-    assert 0x1B69A0 + len(c1) <= 0x1B6A00
-    data[0x1B69A0 : 0x1B69A0 + len(c1)] = c1
+    c1[4:8] = bl_insn(p["c1"] + 4, HELPER_ADDR)
+    c1[-4:] = b_insn(p["c1"] + len(c1) - 4, p["hdr_count_ret"])
+    assert p["c1"] + len(c1) <= p["c1_end"]
+    data[p["c1"] : p["c1"] + len(c1)] = c1
 
-    # c2 @ 0x1B6A00: fill outTypes[] (outTypes != NULL) when x5 == 0 (External Display)
+    # c2: fill outTypes[] (outTypes != NULL) when x5 == 0 (External Display)
     c2 = bytearray(
         asm_at(
             """
@@ -190,15 +243,15 @@ def main() -> None:
             """
         )
     )
-    c2[8:12] = bl_insn(0x1B6A00 + 8, HELPER_ADDR)
-    c2[-8:-4] = b_insn(0x1B6A00 + len(c2) - 8, 0xBAB60)
-    c2[-4:] = b_insn(0x1B6A00 + len(c2) - 4, 0xBABA4)
-    assert 0x1B6A00 + len(c2) <= 0x1B6A90
-    data[0x1B6A00 : 0x1B6A00 + len(c2)] = c2
+    c2[8:12] = bl_insn(p["c2"] + 8, HELPER_ADDR)
+    c2[-8:-4] = b_insn(p["c2"] + len(c2) - 8, p["hdr_fill_ok"])
+    c2[-4:] = b_insn(p["c2"] + len(c2) - 4, p["hdr_fill_err"])
+    assert p["c2"] + len(c2) <= p["c2_end"]
+    data[p["c2"] : p["c2"] + len(c2)] = c2
 
-    # 2. gs101::ExynosExternalDisplayModule::getColorModes (0x17c390):
+    # 2. gs101::ExynosExternalDisplayModule::getColorModes:
     #    dynamically expose [NATIVE(0), SRGB(7), DISPLAY_P3(9)] + optional BT2100_PQ(11) & BT2100_HLG(12)
-    data[0x17C394:0x17C398] = b_insn(0x17C394, 0x1B6A90)
+    data[p["ext_get_cm_hook"] : p["ext_get_cm_hook"] + 4] = b_insn(p["ext_get_cm_hook"], p["c3"])
     c3 = bytearray(
         asm_at(
             """
@@ -251,13 +304,13 @@ def main() -> None:
             """
         )
     )
-    c3[12:16] = bl_insn(0x1B6A90 + 12, HELPER_ADDR)
-    assert 0x1B6A90 + len(c3) <= 0x1B6B60
-    data[0x1B6A90 : 0x1B6A90 + len(c3)] = c3
+    c3[12:16] = bl_insn(p["c3"] + 12, HELPER_ADDR)
+    assert p["c3"] + len(c3) <= p["c3_end"]
+    data[p["c3"] : p["c3"] + len(c3)] = c3
 
-    # 3. gs101::ExynosExternalDisplayModule::getRenderIntents (0x17c3b0):
+    # 3. gs101::ExynosExternalDisplayModule::getRenderIntents:
     #    return [COLORIMETRIC(0)] for BT2100_PQ(11) and BT2100_HLG(12)
-    data[0x17C3B4:0x17C3B8] = b_insn(0x17C3B4, 0x1B6B60)
+    data[p["ext_get_ri_hook"] : p["ext_get_ri_hook"] + 4] = b_insn(p["ext_get_ri_hook"], p["c4"])
     c4 = bytearray(
         asm_at(
             """
@@ -291,13 +344,13 @@ def main() -> None:
             """
         )
     )
-    c4[-4:] = b_insn(0x1B6B60 + len(c4) - 4, 0x1B5578)  # ColorManager::getRenderIntents@plt
-    assert 0x1B6B60 + len(c4) <= 0x1B6BD0
-    data[0x1B6B60 : 0x1B6B60 + len(c4)] = c4
+    c4[-4:] = b_insn(p["c4"] + len(c4) - 4, p["plt_cm_get_render_intents"])
+    assert p["c4"] + len(c4) <= p["c4_end"]
+    data[p["c4"] : p["c4"] + len(c4)] = c4
 
-    # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent (0x17c3c0):
+    # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent:
     #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
-    data[0x17C3C4:0x17C3C8] = b_insn(0x17C3C4, 0x1B6BD0)
+    data[p["ext_set_cm_ri_hook"] : p["ext_set_cm_ri_hook"] + 4] = b_insn(p["ext_set_cm_ri_hook"], p["c5"])
     c5 = bytearray(
         asm_at(
             """
@@ -315,13 +368,13 @@ def main() -> None:
             """
         )
     )
-    c5[-4:] = b_insn(0x1B6BD0 + len(c5) - 4, 0x1B5590)  # ColorManager::setColorModeWithRenderIntent@plt
-    assert 0x1B6BD0 + len(c5) <= 0x1B6C10
-    data[0x1B6BD0 : 0x1B6BD0 + len(c5)] = c5
+    c5[-4:] = b_insn(p["c5"] + len(c5) - 4, p["plt_cm_set_cm_intent"])
+    assert p["c5"] + len(c5) <= p["c5_end"]
+    data[p["c5"] : p["c5"] + len(c5)] = c5
 
-    # 5. gs101::ExynosExternalDisplayModule::setColorMode (0x17c3a0):
+    # 5. gs101::ExynosExternalDisplayModule::setColorMode:
     #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
-    data[0x17C3A4:0x17C3A8] = b_insn(0x17C3A4, 0x1B6C10)
+    data[p["ext_set_cm_hook"] : p["ext_set_cm_hook"] + 4] = b_insn(p["ext_set_cm_hook"], p["c6"])
     c6 = bytearray(
         asm_at(
             """
@@ -338,11 +391,11 @@ def main() -> None:
             """
         )
     )
-    c6[-4:] = b_insn(0x1B6C10 + len(c6) - 4, 0x1B5560)  # ColorManager::setColorMode@plt
-    assert 0x1B6C10 + len(c6) <= 0x1B6C50
-    data[0x1B6C10 : 0x1B6C10 + len(c6)] = c6
+    c6[-4:] = b_insn(p["c6"] + len(c6) - 4, p["plt_cm_set_cm"])
+    assert p["c6"] + len(c6) <= p["c6_end"]
+    data[p["c6"] : p["c6"] + len(c6)] = c6
 
-    # 6. ExynosExternalDisplay::getHDRException (0x10bef0): force GPU RenderEngine CLIENT composition for HDR layers
+    # 6. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10/HLG video stays 1:1 while SDR UI/subtitles convert cleanly into the active HDR space
     c7 = asm_at(
         """
@@ -351,12 +404,14 @@ def main() -> None:
         ret
         """
     )
-    data[0x10BEF0 : 0x10BEF0 + len(c7)] = c7
+    data[p["ext_hdr_exc"] : p["ext_hdr_exc"] + len(c7)] = c7
 
-    # 7. ExynosLayer::setLayerPerFrameMetadata (0xcb40c): always emit HWC2 per-frame HDR10 metadata log
+    # 7. ExynosLayer::setLayerPerFrameMetadata: always emit HWC2 per-frame HDR10 metadata log
     # (SMPTE 2086 mastering primaries/luminance + CTA-861.3 MaxCLL/MaxFALL; cached by SurfaceFlinger so only fires on change)
-    assert struct.unpack_from("<I", data, 0xCB40C)[0] == 0x36500128, "Unexpected instruction at 0xcb40c"
-    data[0xCB40C:0xCB410] = (0xD503201F).to_bytes(4, "little")  # nop
+    assert struct.unpack_from("<I", data, p["meta_tbz"])[0] == 0x36500128, (
+        f"Unexpected instruction at 0x{p['meta_tbz']:x}"
+    )
+    data[p["meta_tbz"] : p["meta_tbz"] + 4] = (0xD503201F).to_bytes(4, "little")  # nop
 
     with open(dst_path, "wb") as f:
         f.write(data)
