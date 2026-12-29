@@ -72,17 +72,18 @@ public class Set4KHDR {
                 } catch (Throwable ignored) {
                     try { fps = mc.getDeclaredField("vsyncRate").getFloat(m); } catch (Throwable ignored2) {}
                 }
-                long pixels = (long) w * h;
-                if (w == 3840 && h == 2160) pixels += 100_000_000L;
+                // Strict priority: smooth refresh (50-60Hz) > highest 16:9 resolution > 59.94Hz cinema tiebreaker
+                long resPixels = (w == 4096 && h == 2160) ? (3840L * 2160L - 1L) : ((long) w * h);
+                long smoothBonus = (fps >= 49.5f && fps <= 61.0f) ? 1_000_000_000_000L : 0L;
                 long hzBonus;
                 if (fps >= 59.80f && fps <= 59.97f) {
-                    hzBonus = 20_000_000L; // 59.94Hz exact cinema cadence
+                    hzBonus = 5000L; // 59.94Hz exact cinema cadence
                 } else if (fps > 59.97f && fps <= 61.0f) {
-                    hzBonus = 10_000_000L; // 60.00Hz fallback
+                    hzBonus = 4000L; // 60.00Hz fallback
                 } else {
-                    hzBonus = (long) (fps * 1000);
+                    hzBonus = Math.min(3999L, (long) (fps * 10.0f));
                 }
-                long score = pixels + hzBonus;
+                long score = smoothBonus + (resPixels * 10_000L) + hzBonus;
                 if (score > bestScore) {
                     bestScore = score;
                     bestId = id;
@@ -260,16 +261,31 @@ public class Set4KHDR {
 
                     Object dynInfo = getDynInfo.invoke(null, id);
                     int targetMode = (dynInfo != null) ? findBestModeId(dynInfo) : 0;
+                    int activeMode = -1;
+                    if (dynInfo != null) {
+                        try { activeMode = dynInfo.getClass().getDeclaredField("activeDisplayModeId").getInt(dynInfo); } catch (Throwable ignored) {}
+                    }
 
                     Object specs = getSpecs.invoke(null, token);
                     Field defaultModeField = specsCls.getDeclaredField("defaultMode");
                     Field tokenField = specsCls.getDeclaredField("displayToken");
                     Field allowGroupField = specsCls.getDeclaredField("allowGroupSwitching");
+                    Object specsArray = Array.newInstance(specsCls, 1);
+
+                    // If switching across resolution/refresh groups (e.g. 1080p -> 4K@59.94Hz), briefly allow group switching
+                    if (activeMode != targetMode) {
+                        defaultModeField.setInt(specs, targetMode);
+                        tokenField.set(specs, token);
+                        allowGroupField.setBoolean(specs, true);
+                        Array.set(specsArray, 0, specs);
+                        setSpecs.invoke(null, token, specsArray);
+                        Thread.sleep(150);
+                        specs = getSpecs.invoke(null, token);
+                    }
+
                     defaultModeField.setInt(specs, targetMode);
                     tokenField.set(specs, token);
                     allowGroupField.setBoolean(specs, false);
-
-                    Object specsArray = Array.newInstance(specsCls, 1);
                     Array.set(specsArray, 0, specs);
                     Object res = setSpecs.invoke(null, token, specsArray);
                     System.out.println("setDesiredDisplayModeSpecs (mode " + targetMode + ") result: " + res);

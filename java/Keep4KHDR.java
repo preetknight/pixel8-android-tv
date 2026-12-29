@@ -68,18 +68,18 @@ public class Keep4KHDR implements Runnable {
                 } catch (Throwable ignored) {
                     try { fps = mc.getDeclaredField("vsyncRate").getFloat(m); } catch (Throwable ignored2) {}
                 }
-                // Prefer 3840x2160, and 59.94Hz (exact 2.5x of 23.976fps movies) over 60.00Hz
-                long pixels = (long) w * h;
-                if (w == 3840 && h == 2160) pixels += 100_000_000L;
+                // Strict priority: smooth refresh (50-60Hz) > highest 16:9 resolution > 59.94Hz cinema tiebreaker
+                long resPixels = (w == 4096 && h == 2160) ? (3840L * 2160L - 1L) : ((long) w * h);
+                long smoothBonus = (fps >= 49.5f && fps <= 61.0f) ? 1_000_000_000_000L : 0L;
                 long hzBonus;
                 if (fps >= 59.80f && fps <= 59.97f) {
-                    hzBonus = 20_000_000L; // 59.94Hz exact cinema cadence
+                    hzBonus = 5000L; // 59.94Hz exact cinema cadence
                 } else if (fps > 59.97f && fps <= 61.0f) {
-                    hzBonus = 10_000_000L; // 60.00Hz fallback
+                    hzBonus = 4000L; // 60.00Hz fallback
                 } else {
-                    hzBonus = (long) (fps * 1000);
+                    hzBonus = Math.min(3999L, (long) (fps * 10.0f));
                 }
-                long score = pixels + hzBonus;
+                long score = smoothBonus + (resPixels * 10_000L) + hzBonus;
                 if (score > bestScore) {
                     bestScore = score;
                     bestId = id;
@@ -240,10 +240,19 @@ public class Keep4KHDR implements Runnable {
                             int curDefaultMode = defaultModeField.getInt(specs);
                             boolean curAllowGroup = allowGroupField.getBoolean(specs);
                             if (activeMode != targetMode || curDefaultMode != targetMode || curAllowGroup) {
+                                Object specsArray = Array.newInstance(specsCls, 1);
+                                if (activeMode != targetMode) {
+                                    defaultModeField.setInt(specs, targetMode);
+                                    tokenField.set(specs, token);
+                                    allowGroupField.setBoolean(specs, true);
+                                    Array.set(specsArray, 0, specs);
+                                    setSpecs.invoke(null, token, specsArray);
+                                    Thread.sleep(150);
+                                    specs = getSpecs.invoke(null, token);
+                                }
                                 defaultModeField.setInt(specs, targetMode);
                                 tokenField.set(specs, token);
                                 allowGroupField.setBoolean(specs, false);
-                                Object specsArray = Array.newInstance(specsCls, 1);
                                 Array.set(specsArray, 0, specs);
                                 setSpecs.invoke(null, token, specsArray);
                                 System.out.println("Locked best mode " + targetMode + " (allowGroupSwitching=false) on display " + id);
