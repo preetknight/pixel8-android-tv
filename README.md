@@ -21,7 +21,7 @@ Tested side-by-side on an **LG OLED G5** — where a rooted **Pixel 8** running 
 | :--- | :--- | :--- |
 | **SoC & GPU** | **Google Tensor G3** (9-core ARMv9, 4nm, Cortex-X3 + Immortalis-G715s MC10) | MediaTek MT8696 (4-core Cortex-A55 @ 2.0 GHz, 12nm, PowerVR GE9215) |
 | **RAM & Storage** | **8 GB LPDDR5X RAM / 128–256 GB UFS 3.1** (instant seek & huge remux buffers) | 4 GB RAM / 32 GB eMMC |
-| **Chroma / Color Output** | **Uncompressed `RGB 4:4:4`** (full 4K chroma per pixel, punchier colors & sharper edges; 10-bit ready on HDMI 2.1 cable) | `YCbCr 4:2:0 / 4:2:2` (chroma-subsampled output) |
+| **Chroma / Color Output** | **Uncompressed `RGB 4:4:4` (8-bit TMDS / True 10-bit HDMI 2.1 FRL `4L6`)** — full 4K chroma per pixel, punchier colors & sharper edges with zero banding | `YCbCr 4:2:0 / 4:2:2` (chroma-subsampled output) |
 | **UI Rendering** | **Native `3840×2160` 4K UI** & video composition | `1080p` UI upscaled to 4K |
 | **HDR & Black-Level Calibration** | **Native HDR10 PQ + Native HLG**, full 26-byte dynamic per-movie SMPTE 2086 + `MaxCLL`/`MaxFALL`, **Tensor G3 `DQE1` calibrated Limited Range** (0.000-nit dead-OFF OLED bars, zero crush on TV `Video Range = Auto`), **60 FPS Cinema Fade** transitions | Standard HDR10 / HDR10+ / Dolby Vision |
 | **Cinema Cadence** | Locked **`59.94 Hz`** (`23.976 × 2.5` exact cinema cadence, `allowGroupSwitching=false` → zero app-switch HDMI resyncs) | 60 Hz / Match Content Frame Rate (causes HDMI resync black flashes on some apps) |
@@ -51,7 +51,8 @@ Built from scratch to bypass stock Pixel 8 external DisplayPort limits (`1080p` 
 - **4K @ 59.94 Hz RGB 4:4:4 Cinema Lock (`java/Set4KHDR.java`, `java/Keep4KHDR.java`):**
   - Bypasses Android `DisplayModeDirector`'s `3440×1600` cap via `DisplayControl.overrideHdrTypes` + `SurfaceControl.setDesiredDisplayModeSpecs` with **`allowGroupSwitching=false`** (prevents apps voting `60.00 Hz` from causing `dp_disable → dp_enable` HDMI flashes).
   - Prefers **`3840×2160 @ 59.94 Hz`** (exact `23.976 × 2.5` cinema cadence, eliminating 41.7-second frame-repeat judder) with automatic fallback to `60.00 Hz` or `1080p` on Full HD TVs.
-  - Configures 4-lane HBR3 DisplayPort (`dp_rate=3`, `dp_bpc=8` = 17.82 Gbps full RGB 4:4:4 within 18 Gbps HDMI 2.0; set `dp_bpc=10` for 48 Gbps HDMI 2.1 FRL adapters).
+  - Configures 4-lane HBR3 DisplayPort (`dp_rate=3`) with **automatic HDMI 2.1 FRL (`dp_bpc=10` → `RGB 10B 4L6`) vs HDMI 2.0 TMDS (`dp_bpc=8` → `RGB 8B TM`) detection** by reading the connected TV's CTA-861 HF-VSDB (`C4-5D-D8` `Max_FRL_Rate > 0`) and adapter DP 1.4a FEC/DSC capability (`fec_dsc_supported`), cached early in `post-fs-data.sh` for zero-bounce boot (optional manual override via `/data/local/tmp/.dp_bpc`).
+  - Crash-proof `Keep4KHDR` reconnect loop (`try/catch` around transient `overrideHdrTypes` / hotplug races) so rapid TV/cable reconnects never stop the daemon.
 - **Dual-Build HWC3 Binary Patch (`magisk/dp_hdr10/patch_hwc_hdr10.py` → `/vendor/lib64/libexynosdisplay.so`):**
   - Auto-detects both **Android 17 `CP3A.261005.005`** and **Android 17 `CP4A.261205.008.B2`** (`V24` Pixel Display HAL). Patches **External Display only** (built-in OLED untouched).
   - Unlocks **`HAL_HDR_HDR10 (2)`** + **`HAL_HDR_HLG (3)`**, **`ColorMode::BT2100_PQ (11)`** + **`ColorMode::BT2100_HLG (12)`** with `RenderIntent::COLORIMETRIC (0)`.
@@ -75,12 +76,12 @@ Built from scratch to bypass stock Pixel 8 external DisplayPort limits (`1080p` 
 
 Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matching Tensor G3 `6.1.172-android14-11-g685790ab5382-ab16614533`, kCFI hashes, and `__versions` CRCs) directly drive DisplayPort MMIO (`0x110f5000`), `DECON1` (`0x19471000`), and `DQE1` (`0x194E0000`):
 
-- **Dual DP 1.4a InfoFrame SDP v1.3 Engines:**
-  - Disables stock Exynos legacy DP 1.2 v1.2 AVI (`bit 2`) and uses both native 32-byte **DP 1.4a SDP v1.3** slots: `0x5CC0..0x5CE8` for genuine **SDP v1.3 AVI** (`BT.2020 RGB Q=1` in HDR10/HLG; `BT.709 RGB Q=1` in SDR) + `0x5D84..0x5DA8` for full **26-byte CTA-861.3 DRM** (`EOTF=2` HDR10 PQ with live per-movie `w1..w6` primaries/nits/`MaxCLL`/`MaxFALL`, `EOTF=3` HLG, or `EOTF=0` SDR exit).
+- **Universal DP 1.4a InfoFrame Engine (8-bit TMDS & 10-bit HDMI 2.1 FRL):**
+  - Uses Tensor G3's VESA DP 1.4a standard General InfoFrame (`0x5D84..0x5DA8`, `HB=0x4c1d8700`, `PB=0x6ea62d00`, `bit 6`) for full **26-byte CTA-861.3 DRM** (`EOTF=2` HDR10 PQ with live per-movie `w1..w6` primaries/nits/`MaxCLL`/`MaxFALL`, `EOTF=3` HLG, and explicit `EOTF=0` SDR exit — kept enabled so HDMI 2.1 FRL bridges cleanly overwrite slot 1 back to SDR).
+  - Drives Tensor G3's native AVI engine (`0x5C40`, `bit 2`) with `BT.2020 RGB Q=1 Limited` in HDR10/HLG and `BT.709 RGB Q=1 Limited` in SDR (using `Ver/Len`-prefixed `DB0..5` in 10-bit FRL mode for exact `CS5563` `0x47:0xF2..0xF5` alignment and stock `PB1-first` in 8-bit TMDS mode).
   - Transmits genuine **SPD InfoFrame (`0x83`)**: Vendor `"Google"`, Product `"Google Pixel TV"`, `SDI = 0x01` (Digital STB).
 - **Tensor G3 `DQE1 GAMMA_MATRIX` Hardware Limited-Range & 60 FPS Cinema Fade:**
-  - `dp_hdr_pq.ko` / `dp_hdr_hlg.ko`: Calibrated `k=1759, o=63` (8-bit `16–235`) / `k=1754, o=64` (10-bit `64–940`) for dead-OFF `0.000-nit` OLED letterbox bars and zero shadow crush.
-  - `dp_hdr_sdr.ko`: `DEGAMMA`-compensated Full→Limited scaling (`k=1838, o=27` @ 8-bit / `k=1830, o=28` @ 10-bit when HWC `DEGAMMA=1` is active) so SDR UI matches OLED `Video Range = Auto` with zero crushed blacks.
+  - Unified 10-bit internal `DQE1` SMPTE Limited calibration across **both** 8-bit (`16–235`) and 10-bit (`64–940`): `k=0x6DF, o=0x3F` in HDR10/HLG (`DEGAMMA=0`) and `k=0x72E, o=0x1B` in SDR (`DEGAMMA=1`), matching LG OLED `Video Range = Auto` (`Q=1 Limited`) with dead-OFF `0.000-nit` OLED letterbox bars, zero grey shade, and accurate reds.
   - Hardware curtains & smoothstep fades via `usleep_range_state`:
     - `mute=2` (optional `fade=1`, `~50 ms`): Pure `0.000-nit` OLED black curtain without touching DP InfoFrames.
     - `mute=1`: Pure OLED black curtain **plus** full InfoFrame transmission behind black (eliminates TV re-blanking during mode/HDR/boot handshakes).
@@ -185,9 +186,11 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 ## Hardware & Cable Notes
 
 - **Phone:** Rooted **Google Pixel 8 (`shiba`, Tensor G3)** with Magisk (`31.1+`).
-- **Cable:** Direct **4-lane USB-C to HDMI (4K 60Hz HDR)** adapter with PD pass-through (e.g., **Anker Nano USB-C to HDMI 140W PD**, `A87E0`).
-  - *18 Gbps HDMI 2.0 (`dp_bpc=8`):* `4K 60Hz 8-bit RGB 4:4:4` = 17.82 Gbps → fits natively with full RGB 4:4:4 + true BT.2020 HDR10/HLG (10-bit RGB exceeds 18 Gbps and causes bridge chips to drop to washed-out `YCbCr 4:2:2`).
-  - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`):* Change `dp_bpc=8` → `dp_bpc=10` in `scripts/4k_hdr_dp.sh` for 10-bit RGB (`DQE1` automatically switches to 10-bit `64–940` calibration).
+- **Cable:** Direct **4-lane USB-C to HDMI** adapter with PD pass-through:
+  - *18 Gbps HDMI 2.0 (`dp_bpc=8`, auto-detected):* e.g. **Anker Nano USB-C to HDMI 140W PD (`A87E0`)** → `4K 59.94Hz RGB 8B TM` (17.82 Gbps full RGB 4:4:4 + dynamic BT.2020 HDR10/HLG).
+  - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`, auto-detected):* e.g. **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** → true **`4K 59.94Hz RGB 10B 4L6`** (10-bit RGB 4:4:4).
+    - **Custom `CS5563` HDMI 2.1 FRL Firmware Fix (`tools/cs5563_frl_fix/`):** Stock Hagibis `CS5563` firmware (`V20.00.41.01`) freezes dynamic HDR10/AVI InfoFrame updates once in steady-state FRL (`state 23`) and overflows its AXI packet counter after 6 toggles. Our open-source RV32IMC patcher (`patch_cs5563.py`) + macOS/Linux USB flasher (`flash_cs5563.py`, no Windows required; never touches the permanent `VID 1F29` Stage-1 recovery bootloader) builds **`V20.00.41.03`** from your own stock Hagibis `.bin` to enable unlimited atomic HDR10/HLG/SDR switching + live `DP AVI → HDMI 2.1 FRL AVI` (`BT.2020` / `BT.709` + `Limited`/`Full`) forwarding while keeping Mac/other hosts 100% stock.
+    - Manual bit-depth override anytime: `echo 8 > /data/local/tmp/.dp_bpc` or `echo 10 > /data/local/tmp/.dp_bpc` (remove file for automatic detection).
 - **Power:** Use a **30W–60W+ USB-C PD wall charger** with a quality USB-C cable into the adapter's PD port.
 
 ---
@@ -235,10 +238,14 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 │       └── link_aarch64.py                   # Zero-dependency static AArch64 ELF64 linker
 └── scripts/
     ├── 03_android_tv.sh                      # TV shell, 3-layer OTA block, 55-60% bypass, sink-only sleep, NoFocusGrey, HideStatusBar, tv_mouse
-    ├── 4k_hdr_dp.sh                          # Early HWC+SF+Zygote sync, mute=1 pre-InfoFrame + HDCP boot splash + chime + Set4KHDR/Keep4KHDR + auto_hdr
+    ├── 4k_hdr_dp.sh                          # Early HWC+SF+Zygote sync, auto FRL/TMDS dp_bpc, boot splash + chime + Set4KHDR/Keep4KHDR + auto_hdr
     ├── auto_hdr.sh                           # Thin launcher (execs native /data/local/tmp/auto_hdr)
     ├── disable_touch.sh                      # Early goodix_ts unbind
     └── enable_tcpip.sh                       # Persistent wireless ADB on port 5555
+└── tools/
+    └── cs5563_frl_fix/
+        ├── patch_cs5563.py                   # RV32IMC patcher (stock V20.00.41.01 -> V20.00.41.03: FRL state-23 HDR + atomic AXI + live AVI)
+        └── flash_cs5563.py                   # Safe macOS/Linux libusb flasher (128 KB user partition only; verifies all 4 CRCs)
 ```
 
 ---

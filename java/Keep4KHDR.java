@@ -199,6 +199,7 @@ public class Keep4KHDR implements Runnable {
             boolean splashWasActive = new File("/dev/boot_splash_active").exists();
 
             while (true) {
+                try {
                 long[] ids = (long[]) getIds.invoke(null);
                 boolean foundExternal = false;
                 for (long id : ids) {
@@ -219,7 +220,11 @@ public class Keep4KHDR implements Runnable {
                                 System.out.println("Initial boot display " + id + " already configured by Set4KHDR");
                             } else {
                                 int edidHdrMask = readEdidHdrMask();
-                                overrideHdr.invoke(null, token, hdrTypesForMask(edidHdrMask));
+                                try {
+                                    overrideHdr.invoke(null, token, hdrTypesForMask(edidHdrMask));
+                                } catch (Throwable hdrErr) {
+                                    System.out.println("overrideHdrTypes skipped on reconnect: " + hdrErr);
+                                }
                                 ensureHdmiAudioEnabled();
                                 audioRecheckTicks = 3;
                                 lastHandledId = id;
@@ -287,6 +292,10 @@ public class Keep4KHDR implements Runnable {
                 }
                 splashWasActive = splashNow;
                 Thread.sleep(foundExternal ? 1500 : 500);
+                } catch (Throwable loopErr) {
+                    loopErr.printStackTrace(System.out);
+                    try { Thread.sleep(1500); } catch (Throwable ignored) {}
+                }
             }
         } catch (Throwable t) {
             t.printStackTrace(System.out);

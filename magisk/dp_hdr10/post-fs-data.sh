@@ -9,3 +9,16 @@ if [ -e /sys/class/typec/port0/port_type ]; then
         echo sink > /sys/class/typec/port0/port_type 2>/dev/null
     fi
 fi
+
+# 3. Pre-seed dp_rate=3 (HBR3) and last known/overridden dp_bpc (10 for HDMI 2.1 FRL / 8 for HDMI 2.0 TMDS)
+#    early before DisplayPort brings up its first link so boot starts directly at the right bit depth with zero HPD bounce!
+echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
+BPC_SEED=""
+if [ -f /data/local/tmp/.dp_bpc ]; then
+    BPC_SEED="$(cat /data/local/tmp/.dp_bpc 2>/dev/null)"
+elif [ -f /data/local/tmp/.last_dp_bpc ]; then
+    BPC_SEED="$(cat /data/local/tmp/.last_dp_bpc 2>/dev/null)"
+fi
+if [ "$BPC_SEED" = "10" ] || [ "$BPC_SEED" = "8" ]; then
+    echo "$BPC_SEED" > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
+fi

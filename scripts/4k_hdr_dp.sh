@@ -17,7 +17,9 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
     fi
     if [ -n "$MOD_INO" ] && [ "$MOD_INO" != "$MAP_INO" ]; then
         echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
-        echo 8 > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
+        if [ -x /data/local/tmp/auto_hdr ]; then
+            /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
+        fi
         stop zygote
         stop surfaceflinger
         stop vendor.hwcomposer-3
@@ -49,13 +51,16 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
     /system/bin/sleep 0.25
 done
 
-# 3. Ensure DP link parameters (4-lane HBR3, 8bpc for 18Gbps HDMI 2.0 / 10 for 48Gbps HDMI 2.1)
+# 3. Ensure DP link parameters (4-lane HBR3; auto dp_bpc=10 for HDMI 2.1 FRL + FEC/DSC cables, 8 for HDMI 2.0 TMDS)
 echo 3 > /sys/module/exynos_drm/parameters/dp_rate 2>/dev/null
-echo 8 > /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null
+EDID_SYNC=""
+if [ -x /data/local/tmp/auto_hdr ]; then
+    EDID_SYNC="$(/data/local/tmp/auto_hdr --sync-edid 2>/dev/null)"
+fi
 
-# Only bounce HPD if external display does not already expose 3840x2160 modes
+# Bounce HPD only if external display lacks 3840x2160 OR dp_bpc changed (e.g., 8 <-> 10 cable/TV swap)
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
-   ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160"; then
+   ( echo "$EDID_SYNC" | grep -q "chg=1" || ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160" ); then
     echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
     sleep 1
     echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd

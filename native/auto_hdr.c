@@ -403,6 +403,10 @@ static int g_curt;
 static s64 g_curt_due_ms;
 static s64 g_hdr_enter_until_ms;
 static int g_edid_hdr_mask; /* bit 0 = HDR10 PQ, bit 1 = HLG, 0 = SDR-only TV */
+static int g_edid_frl_rate; /* CTA-861 HF-VSDB Max_FRL_Rate (0 = HDMI 2.0 TMDS, >0 = HDMI 2.1 FRL) */
+static int g_cable_frl;     /* 1 = DP 1.4a FEC/DSC cable (HDMI 2.1 FRL), 0 = HDMI 2.0 TMDS cable */
+static u32 g_last_fec_sup;
+static u32 g_last_fec_nosup;
 
 static s64 g_enter_ms;
 static s64 g_exit_ms;
@@ -549,13 +553,15 @@ static void reset_meta(void) {
     g_last_w_valid = 0;
 }
 
-/* Parse connected TV's real CTA-861.3 HDR Static Metadata from DRM EDID.
- * Returns -1 if EDID unreadable (<128 bytes), else bitmask:
+/* Parse connected TV's real CTA-861.3 HDR Static Metadata + HDMI Forum VSDB (C4-5D-D8) Max_FRL_Rate.
+ * Returns -1 if EDID unreadable (<128 bytes), else HDR bitmask:
  *   bit 0 (1) = HDR10 PQ (EOTF bit 2)
  *   bit 1 (2) = HLG      (EOTF bit 3)
  *   0         = SDR-only TV (e.g. normal 1080p Full HD TV -> automatic HDR->SDR tone-mapping!)
+ * Sets *out_frl_rate to Max_FRL_Rate (0..6; >0 = HDMI 2.1 FRL TV like LG OLED G5).
  */
-static int read_edid_hdr_mask(void) {
+static int read_edid_caps(int *out_frl_rate) {
+    if (out_frl_rate) *out_frl_rate = 0;
     u8 edid[512];
     s64 fd = sys4(SYS_openat, (u64)AT_FDCWD, (u64)"/sys/class/drm/card0-DP-1/edid", O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) return -1;
@@ -564,6 +570,7 @@ static int read_edid_hdr_mask(void) {
     if (n < 128) return -1;
 
     int mask = 0;
+    int frl = 0;
     s64 blocks = n / 128;
     for (s64 blk = 1; blk < blocks; blk++) {
         const u8 *b = edid + blk * 128;
@@ -580,11 +587,68 @@ static int read_edid_hdr_mask(void) {
                 u32 eotf = b[pos + 2U];
                 if (eotf & 0x04U) mask |= 1; /* SMPTE ST 2084 (HDR10 PQ) */
                 if (eotf & 0x08U) mask |= 2; /* Hybrid Log-Gamma (HLG) */
+            } else if (tag == 3U && len >= 7U &&
+                       b[pos + 1U] == 0xD8U && b[pos + 2U] == 0x5DU && b[pos + 3U] == 0xC4U) {
+                int r = (int)((b[pos + 7U] >> 4) & 0x0FU);
+                if (r > frl) frl = r;
             }
             pos += 1U + len;
         }
     }
+    if (out_frl_rate) *out_frl_rate = frl;
     return mask;
+}
+
+static u32 read_sysfs_u32(const char *path) {
+    char buf[32];
+    if (read_small_file(path, buf, sizeof(buf)) <= 0) return 0;
+    return parse_u32(buf);
+}
+
+/* Decide optimal DP bit depth (10 for HDMI 2.1 FRL TV + DP 1.4a FEC/DSC cable, 8 for HDMI 2.0 TMDS).
+ * Honors explicit user override in /data/local/tmp/.dp_bpc ("8" or "10").
+ */
+static int compute_target_bpc(int frl_rate, int is_boot_probe) {
+    char ov[16];
+    if (read_small_file("/data/local/tmp/.dp_bpc", ov, sizeof(ov)) > 0) {
+        u32 v = parse_u32(ov);
+        if (v == 8U || v == 10U) return (int)v;
+    }
+
+    u32 sup = read_sysfs_u32("/sys/devices/platform/110f0000.drmdp/drm-displayport-stats/fec_dsc_supported");
+    u32 nosup = read_sysfs_u32("/sys/devices/platform/110f0000.drmdp/drm-displayport-stats/fec_dsc_not_supported");
+
+    if (is_boot_probe) {
+        if (sup > 0U && nosup == 0U) {
+            g_cable_frl = 1;
+        } else if (nosup > 0U && sup == 0U) {
+            g_cable_frl = 0;
+        } else if (sup > 0U) {
+            /* Mixed boot counters: fall back to current dp_bpc or cached .last_dp_bpc */
+            u32 cur = read_sysfs_u32("/sys/module/exynos_drm/parameters/dp_bpc");
+            g_cable_frl = (cur == 10U) ? 1 : 0;
+        } else {
+            g_cable_frl = 0;
+        }
+    } else {
+        if (sup > g_last_fec_sup) {
+            g_cable_frl = 1;
+        } else if (nosup > g_last_fec_nosup) {
+            g_cable_frl = 0;
+        }
+    }
+    g_last_fec_sup = sup;
+    g_last_fec_nosup = nosup;
+
+    return (frl_rate > 0 && g_cable_frl) ? 10 : 8;
+}
+
+static int apply_dp_bpc(int target_bpc) {
+    u32 cur = read_sysfs_u32("/sys/module/exynos_drm/parameters/dp_bpc");
+    const char *s = (target_bpc == 10) ? "10" : "8";
+    write_sysfs("/sys/module/exynos_drm/parameters/dp_bpc", s);
+    write_small_file("/data/local/tmp/.last_dp_bpc", (target_bpc == 10) ? "10\n" : "8\n");
+    return (cur != (u32)target_bpc);
 }
 
 static void run_cmd_wait(char *const argv[], char *const envp[]) {
@@ -625,16 +689,21 @@ static void run_set4k_reconfig(void) {
 }
 
 static void sync_edid_hdr_mask(int allow_hotplug_bounce) {
-    int m = read_edid_hdr_mask();
+    int frl = 0;
+    int m = read_edid_caps(&frl);
     if (m < 0) return;
     int prev = g_edid_hdr_mask;
     g_edid_hdr_mask = m;
+    g_edid_frl_rate = frl;
     set_dp_hdr_mask_prop(m);
 
-    if (allow_hotplug_bounce && prev >= 0 && m != prev) {
-        /* Switched between HDR TV and SDR-only TV without rebooting:
-         * bounce HPD once so SurfaceFlinger re-queries HWC getColorModes/getHdrCapabilities
-         * for the newly attached TV's real EDID capabilities, then re-lock mode + HDR types!
+    int target_bpc = compute_target_bpc(frl, !allow_hotplug_bounce);
+    int bpc_changed = apply_dp_bpc(target_bpc);
+
+    if (allow_hotplug_bounce && ((prev >= 0 && m != prev) || bpc_changed)) {
+        /* Switched between HDR TV and SDR-only TV, or between HDMI 2.0 (8b) and HDMI 2.1 FRL (10b):
+         * bounce HPD once so DP retrains at the exact matching bpc and SurfaceFlinger re-queries HWC
+         * getColorModes/getHdrCapabilities for the newly attached TV's real EDID capabilities!
          */
         write_sysfs("/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd", "0");
         sleep_ms(700);
@@ -1142,14 +1211,21 @@ static void c_main(u64 *sp) {
     u64 argc = sp[0];
     char **argv = (char **)(sp + 1);
 
-    /* Fast one-shot boot helper: `auto_hdr --sync-edid` parses TV EDID & sets vendor.display.dp_hdr_mask */
+    /* Fast one-shot boot helper: `auto_hdr --sync-edid` parses TV EDID, sets vendor.display.dp_hdr_mask,
+     * and auto-configures dp_bpc (10 for HDMI 2.1 FRL TV + FEC/DSC cable, 8 for HDMI 2.0 TMDS). */
     if (argc >= 2 && argv[1] && str_find(argv[1], "--sync-edid")) {
-        int m = read_edid_hdr_mask();
+        int frl = 0;
+        int m = read_edid_caps(&frl);
         if (m < 0) m = 3;
         set_dp_hdr_mask_prop(m);
-        char out[18] = "edid_hdr_mask=0\n";
+        int bpc = compute_target_bpc(frl, 1);
+        int chg = apply_dp_bpc(bpc);
+        char out[40] = "edid_hdr_mask=0 frl=0 bpc=08 chg=0\n";
         out[14] = (char)('0' + (m & 3));
-        sys3(SYS_write, 1, (u64)out, 16);
+        out[20] = (char)('0' + (frl & 7));
+        if (bpc == 10) { out[26] = '1'; out[27] = '0'; } else { out[26] = '0'; out[27] = '8'; }
+        out[33] = (char)('0' + (chg ? 1 : 0));
+        sys3(SYS_write, 1, (u64)out, 35);
         sys1(SYS_exit, 0);
     }
 
