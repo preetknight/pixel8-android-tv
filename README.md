@@ -102,13 +102,13 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 </p>
 
 <p align="center">
-  <img src="assets/pixel_tv_boot_stages.png" alt="Google Pixel TV Boot Sequence: Orbs -> 4-Color TV Emblem -> Google Pixel TV Lockup" width="800" />
+  <img src="assets/pixel_tv_boot_stages.png" alt="Google Pixel TV Boot Sequence: Dual-Arc Specular Sculpt -> Squircle Focus -> Google Pixel TV Lockup" width="800" />
 </p>
 
 - **Multi-Display HDMI Boot Animation Unlock (`magisk/dp_hdr10/patch_bootanim_hdmi.py` → `/system/lib64/libbootanimation_preapex.so`):**
   - 4-byte binary patch (`0x12cd0`: `b.eq` → `b`) removes Android's `ids.resize(1)` cap so native `/system/bin/bootanimation` renders via EGL at 60 FPS onto the external 4K HDMI display.
 - **Custom 60 FPS "Google Pixel TV" Animation (`magisk/dp_hdr10/make_bootanim.py` → `/product/media/bootanimation*.zip`):**
-  - Renders 225 supersampled 1920×1080 60 FPS pure `#000000` OLED-black frames using authentic **Google Sans** typography: 4 Google orbs bounce & orbit into a 4-color glowing TV Play emblem → smooth `"Google Pixel TV"` wordmark reveal with light sheen (`part0`, 2.25 s) → seamless 360° gradient + 4-dot ambient loop (`part1`, 1.50 s).
+  - Renders 300 supersampled 1920×1080 60 FPS pure `#000000` OLED-black frames using authentic **Google Sans Flex** typography in an Apple TV+ / VisionOS minimalist style (zero loading dots, zero bounce): dual mirrored specular light arcs sculpt a continuous-curvature satin-titanium glass squircle → camera rack-focus Play mark → collision-free quintic glide & depth-of-field `"Google Pixel TV"` reveal with angled liquid-glass sheen (`part0`, 2.50 s) → serene ambient chamfer rim-light loop (`part1`, 2.50 s).
 - **Custom 48 kHz Stereo Cinema Startup Chime (`make_bootanim.py --wav-only`, `Set4KHDR --play-wav`):**
   - Synthesizes a clean, scooped-mid Hollywood-style startup sonic logo (`boot_chime.wav`, 48 kHz 16-bit stereo PCM): silky bandpass-filtered stereo air whoosh riser + 2 delicate FM crystal sparks → **one tight, deep `118 Hz → 52 Hz` cinema sub-bass boom** synced directly to the `"Google Pixel TV"` reveal + shimmering C-major-9 stereo hall tail.
   - Played natively over `USAGE_MEDIA` (`Devices: hdmi(400)`) via `Set4KHDR --play-wav` with a 300 ms silent HDMI pre-roll so the TV audio receiver wakes cleanly without clipping Note 1.
@@ -202,7 +202,7 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 ├── assets/
 │   ├── pixel_tv_preview.png                  # 1080p OLED-black Google Pixel TV hero banner
 │   ├── pixel_tv_boot.gif                     # Animated Google Pixel TV boot sequence preview
-│   └── pixel_tv_boot_stages.png              # 3-stage boot sequence storyboard (Orbs -> TV Emblem -> Lockup)
+│   └── pixel_tv_boot_stages.png              # 3-stage boot sequence storyboard (Specular Sculpt -> Squircle -> Lockup)
 ├── apps/
 │   ├── tv_anim_overlay/                      # System-wide Apple TV / Google TV Zoom + Fade RRO (16 framework-res transitions)
 │   ├── tv_ir_setup/                          # Offline BLE TV Remote IR Setup app (12 TV brands, D343BFC0..D343BFC4)
@@ -223,7 +223,7 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 │       ├── play_splash.sh                    # Unified hotplug/preview 4K 60fps splash + mute=1 pre-InfoFrame + HDCP sync + chime + Cinema Fade
 │       ├── patch_hwc_hdr10.py                # Dual-build (CP3A & CP4A) /vendor/lib64/libexynosdisplay.so HDR10+HLG patcher
 │       ├── patch_bootanim_hdmi.py            # 4-byte multi-display HDMI patcher for /system/lib64/libbootanimation_preapex.so
-│       ├── make_bootanim.py                  # 225-frame 60fps "Google Pixel TV" bootanimation.zip + 48kHz cinema bass boot_chime.wav generator
+│       ├── make_bootanim.py                  # 300-frame 60fps Apple-minimalist "Google Pixel TV" bootanimation.zip + 48kHz cinema bass boot_chime.wav generator
 │       └── system/
 │           ├── usr/keylayout/
 │           │   ├── Vendor_18d1_Product_9451.kl # Clean Google TV remote keylayout
@@ -278,7 +278,7 @@ python3 magisk/dp_hdr10/patch_bootanim_hdmi.py build/libbootanim_stock.so build/
 
 # Generate 4K 60 FPS "Google Pixel TV" boot animation & cinema bass startup chime
 adb pull /product/fonts/GoogleSans-Regular.ttf build/GoogleSans-Regular.ttf
-python3 magisk/dp_hdr10/make_bootanim.py build/bootanimation.zip build/GoogleSans-Regular.ttf
+python3 magisk/dp_hdr10/make_bootanim.py build/bootanimation.zip build/GoogleSansFlex-Regular.ttf
 python3 magisk/dp_hdr10/make_bootanim.py --wav-only build/boot_chime.wav
 ```
 
