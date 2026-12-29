@@ -87,15 +87,18 @@ static inline void write_dqe1_off(volatile u8 *decon1, volatile u8 *dqe1) {
 
 static inline void apply_dqe1_limited(u32 dp_ctrl) {
     static const u32 fade_in_lut[9] = { 10U, 30U, 66U, 114U, 166U, 210U, 240U, 253U, 256U };
-    (void)dp_ctrl;
     volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
     volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
     if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
-        /* Tensor G3 DQE1 GAMMA_MATRIX (10-bit internal): K=1759 (0x6DF), O=63 (0x3F) -> exact SMPTE Limited Range */
+        /* Tensor G3 DQE1 GAMMA_MATRIX (10-bit internal):
+         *   8-bit DP (bpc=1): K=1759 (0x6DF), O=63 (0x3F) -> exact 16..235 Limited
+         *  10-bit DP (bpc=2): K=1754 (0x6DA), O=64 (0x40) -> exact 64..940 Limited (zero near-black crush!)
+         */
+        u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
         u32 cur_en = readl_raw(dqe1 + 0x1400);
         u32 cur_k  = readl_raw(dqe1 + 0x1404) & 0xFFFFU;
-        u32 k_full = 0x000006DFU;
-        u32 o_full = 0x0000003FU;
+        u32 k_full = is10 ? 0x000006DAU : 0x000006DFU;
+        u32 o_full = is10 ? 0x00000040U : 0x0000003FU;
 
         if (mute == 0U && fade && cur_en == 1U && cur_k == 0U) {
             for (u32 i = 0; i < 9U; i++) {

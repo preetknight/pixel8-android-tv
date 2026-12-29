@@ -81,7 +81,7 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
   - Drives Tensor G3's native AVI engine (`0x5C40`, `bit 2`) with `BT.2020 RGB Q=1 Limited` in HDR10/HLG and `BT.709 RGB Q=1 Limited` in SDR (using `Ver/Len`-prefixed `DB0..5` in 10-bit FRL mode for exact `CS5563` `0x47:0xF2..0xF5` alignment and stock `PB1-first` in 8-bit TMDS mode).
   - Transmits genuine **SPD InfoFrame (`0x83`)**: Vendor `"Google"`, Product `"Google Pixel TV"`, `SDI = 0x01` (Digital STB).
 - **Tensor G3 `DQE1 GAMMA_MATRIX` Hardware Limited-Range & 60 FPS Cinema Fade:**
-  - Unified 10-bit internal `DQE1` SMPTE Limited calibration across **both** 8-bit (`16–235`) and 10-bit (`64–940`): `k=0x6DF, o=0x3F` in HDR10/HLG (`DEGAMMA=0`) and `k=0x72E, o=0x1B` in SDR (`DEGAMMA=1`), matching LG OLED `Video Range = Auto` (`Q=1 Limited`) with dead-OFF `0.000-nit` OLED letterbox bars, zero grey shade, and accurate reds.
+  - Unified 10-bit internal `DQE1` SMPTE Limited calibration across **both** 8-bit (`16–235`) and 10-bit (`64–940`): `k=0x6DF, o=0x3F` (8b) / `k=0x6DA, o=0x40` (10b, zero PQ near-black crush) in HDR10/HLG (`DEGAMMA=0`) and `k=0x72E, o=0x1B` in SDR (`DEGAMMA=1`), matching LG OLED `Video Range = Auto` (`Q=1 Limited`) with dead-OFF `0.000-nit` OLED letterbox bars, zero grey shade, and accurate reds.
   - Hardware curtains & smoothstep fades via `usleep_range_state`:
     - `mute=2` (optional `fade=1`, `~50 ms`): Pure `0.000-nit` OLED black curtain without touching DP InfoFrames.
     - `mute=1`: Pure OLED black curtain **plus** full InfoFrame transmission behind black (eliminates TV re-blanking during mode/HDR/boot handshakes).
