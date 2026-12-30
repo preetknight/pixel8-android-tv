@@ -605,42 +605,19 @@ static u32 read_sysfs_u32(const char *path) {
     return parse_u32(buf);
 }
 
-/* Decide optimal DP bit depth (10 for HDMI 2.1 FRL TV + DP 1.4a FEC/DSC cable, 8 for HDMI 2.0 TMDS).
- * Honors explicit user override in /data/local/tmp/.dp_bpc ("8" or "10").
+/* Decide optimal DP bit depth: 10 for HDMI 2.1 FRL (EDID Max_FRL_Rate >= 3 => 24+ Gbps), 8 for HDMI 2.0 TMDS.
+ * HDMI 2.0 bridges (e.g. Anker A87E0) always strip HF-VSDB Max_FRL_Rate to 0; HDMI 2.1 bridges (CS5563/VMM7100)
+ * pass through Max_FRL_Rate >= 3 (e.g. 6 on LG G5). Never rely on fec_dsc_supported because CS5563 reports DSC(0)
+ * to non-Apple hosts. Honors explicit user override in /data/local/tmp/.dp_bpc ("8" or "10").
  */
 static int compute_target_bpc(int frl_rate, int is_boot_probe) {
+    (void)is_boot_probe;
     char ov[16];
     if (read_small_file("/data/local/tmp/.dp_bpc", ov, sizeof(ov)) > 0) {
         u32 v = parse_u32(ov);
         if (v == 8U || v == 10U) return (int)v;
     }
-
-    u32 sup = read_sysfs_u32("/sys/devices/platform/110f0000.drmdp/drm-displayport-stats/fec_dsc_supported");
-    u32 nosup = read_sysfs_u32("/sys/devices/platform/110f0000.drmdp/drm-displayport-stats/fec_dsc_not_supported");
-
-    if (is_boot_probe) {
-        if (sup > 0U && nosup == 0U) {
-            g_cable_frl = 1;
-        } else if (nosup > 0U && sup == 0U) {
-            g_cable_frl = 0;
-        } else if (sup > 0U) {
-            /* Mixed boot counters: fall back to current dp_bpc or cached .last_dp_bpc */
-            u32 cur = read_sysfs_u32("/sys/module/exynos_drm/parameters/dp_bpc");
-            g_cable_frl = (cur == 10U) ? 1 : 0;
-        } else {
-            g_cable_frl = 0;
-        }
-    } else {
-        if (sup > g_last_fec_sup) {
-            g_cable_frl = 1;
-        } else if (nosup > g_last_fec_nosup) {
-            g_cable_frl = 0;
-        }
-    }
-    g_last_fec_sup = sup;
-    g_last_fec_nosup = nosup;
-
-    return (frl_rate > 0 && g_cable_frl) ? 10 : 8;
+    return (frl_rate >= 3) ? 10 : 8;
 }
 
 static int apply_dp_bpc(int target_bpc) {

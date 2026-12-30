@@ -160,9 +160,8 @@ int init_module(void) {
     writel_raw(1U, base + 0xc00);
     writel_raw(0U, base + 0xc0c);
 
-    // 3. Native AVI InfoFrame (0x5C40, bit 2): PB2=0xE8 (C=3 Extended, 16:9), PB3=0x64 (EC=6 BT.2020 + Q=1 Limited)
-    //    10b FRL (CS5563 V20.00.41.03): Ver/Len-prefixed (DB0=2, DB1=13, DB2=PB1, DB3=PB2, DB4=PB3, DB5=VIC) -> lands at 0x47:0xF2..0xF5!
-    //    8b TMDS (Anker 4K60 / HDMI 2.0): PB1-first (DB0=PB1, DB1=PB2, DB2=PB3, DB3=VIC).
+    // 3. Universal Native AVI InfoFrame (0x5C40, bit 2): PB1=0x12 (RGB), PB2=0xE8 (C=3 Extended, 16:9), PB3=0x64 (EC=6 BT.2020 + Q=1 Limited)
+    //    Standard PB1-first layout works identically on CS5563 V20.00.41.04+, Synaptics VMM7100, and HDMI 2.0 TMDS bridges.
     u32 orig_avi  = readl_raw(base + 0xc40);
     u32 orig_avi4 = readl_raw(base + 0xc44);
     u32 pb1, vic;
@@ -175,15 +174,10 @@ int init_module(void) {
     }
     if (pb1 != 0x12U) pb1 = 0x12U;
     if (!vic || vic > 127U) vic = 0x61U;
-    if (is10) {
-        writel_raw(0x0d02U | (pb1 << 16) | (0xe8U << 24), base + 0xc40);
-        writel_raw(0x64U | (vic << 8), base + 0xc44);
-        writel_raw(0U, base + 0xc48);
-        writel_raw(0U, base + 0xc4c);
-    } else {
-        writel_raw(pb1 | (0xe8U << 8) | (0x64U << 16) | (vic << 24), base + 0xc40);
-        writel_raw(0U, base + 0xc44);
-    }
+    writel_raw(pb1 | (0xe8U << 8) | (0x64U << 16) | (vic << 24), base + 0xc40);
+    writel_raw(0U, base + 0xc44);
+    writel_raw(0U, base + 0xc48);
+    writel_raw(0U, base + 0xc4c);
 
     // 4. VESA DP 1.4a standard CTA-861.3 Static HDR10 InfoFrame via General InfoFrame 0x5D84..0x5DA8 (bit 6):
     //    HB0=0x00, HB1=0x87 (DRM), HB2=0x1D (29 bytes), HB3=0x4C (DP 1.3+ InfoFrame Rev 1.3), PB=0x6ea62d00

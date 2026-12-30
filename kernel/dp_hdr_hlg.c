@@ -149,7 +149,7 @@ int init_module(void) {
     writel_raw(1U, base + 0xc00);
     writel_raw(0U, base + 0xc0c);
 
-    // 3. Native AVI InfoFrame (0x5C40, bit 2): PB2=0xE8 (C=3 Extended, 16:9), PB3=0x64 (EC=6 BT.2020 + Q=1 Limited)
+    // 3. Universal Native AVI InfoFrame (0x5C40, bit 2): PB1=0x12 (RGB), PB2=0xE8 (C=3 Extended, 16:9), PB3=0x64 (EC=6 BT.2020 + Q=1 Limited)
     u32 orig_avi  = readl_raw(base + 0xc40);
     u32 orig_avi4 = readl_raw(base + 0xc44);
     u32 pb1, vic;
@@ -162,15 +162,10 @@ int init_module(void) {
     }
     if (pb1 != 0x12U) pb1 = 0x12U;
     if (!vic || vic > 127U) vic = 0x61U;
-    if (is10) {
-        writel_raw(0x0d02U | (pb1 << 16) | (0xe8U << 24), base + 0xc40);
-        writel_raw(0x64U | (vic << 8), base + 0xc44);
-        writel_raw(0U, base + 0xc48);
-        writel_raw(0U, base + 0xc4c);
-    } else {
-        writel_raw(pb1 | (0xe8U << 8) | (0x64U << 16) | (vic << 24), base + 0xc40);
-        writel_raw(0U, base + 0xc44);
-    }
+    writel_raw(pb1 | (0xe8U << 8) | (0x64U << 16) | (vic << 24), base + 0xc40);
+    writel_raw(0U, base + 0xc44);
+    writel_raw(0U, base + 0xc48);
+    writel_raw(0U, base + 0xc4c);
 
     // 4. VESA DP 1.4a standard CTA-861.3 Static HLG InfoFrame via General InfoFrame 0x5D84..0x5DA8 (bit 6):
     //    HB=0x4c1d8700, PB=0x6ea62d00, DB0=Ver(1), DB1=Len(26), DB2=EOTF(3 HLG), DB3=Type1(0)
