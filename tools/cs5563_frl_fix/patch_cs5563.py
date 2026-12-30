@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-patch_cs5563.py — Surgical RV32IMC HDMI 2.1 FRL Firmware Patcher for Capstone/ASL CS5563
+patch_cs5563.py — Surgical RV32IMC HDMI 2.1 FRL + Universal TMDS/FRL AVI Patcher for Capstone/ASL CS5563
 Target input:  Official Hagibis SWC10 stock firmware CS5563_65_69_V20.00.41.01_804101_SW2SHORT.bin (245,760 bytes)
-Target output: Patched V20.00.41.04 (0x804104) with all 4 partition CRCs recomputed & jump targets verified.
+Target output: Patched V20.00.41.05 (0x804105) with all 4 partition CRCs recomputed & jump targets verified.
 
-Fixes & upgrades while preserving 100% stock behavior for TMDS and non-DP-AVI/SPD sources:
+Fixes & upgrades while preserving 100% stock behavior for non-DP-AVI/SPD sources:
   1. AXI slot count overflow (asm 0x0ed94): caps reg(0x68,0x41) = 2 instead of incrementing past limit 6.
   2. Steady-state FRL HDR/AVI/SPD polling (asm 0x16706): enables live InfoFrame updates in state 23 when mode >= 16 (FRL).
   3. Atomic AXI packet update (trampoline state23_frl_hook): pauses AXI ch0 via 0xede2(0) before 0x15f7c axi_hdr().
-  4. Universal FRL AVI forwarding (trampoline frl_avi_sync): auto-detects both DP 1.3+ (Ver/Len at 0x47:0xF0..F1 -> PB1..5
-     at 0xF2..F6) and standard DP 1.2 PB1-first (PB1..5 at 0x47:0xF0..F4), forwarding BT.2020/BT.709 + Q=1/Q=2 live into
-     HDMI 2.1 FRL regs 0x31:0x70..0x79; falls back to untouched stock 0x1cdb6 when DP AVI is absent.
+  4. Universal FRL & TMDS AVI auto-detection (detect_avi_base + frl_avi_sync + tmds_avi_read_byte @ 0x15bf2 & 0x15c76):
+     auto-detects both DP 1.3+ (DB0=2..4, DB1=0x0D -> PB1.. at 0x47:0xF2) and standard DP 1.2 PB1-first (PB1.. at
+     0x47:0xF0) across BOTH HDMI 2.1 FRL (4K OLED) and HDMI 1.4/2.0 TMDS (1080p / 4K LED TVs). Falls back to stock
+     0x1cdb6 in FRL when DP AVI is absent.
   5. FRL 4L6 -> 4L8 (32 Gbps) headroom upgrade (asm 0x13440 -> frl_mode3_bump): when bandwidth <= 24 Gbps (e.g. 4K60 10b RGB
      = 22.28 Gbps) and the TV supports >= 4L8 (sink_max_frl >= 4), trains FRL 4L8 (32 Gbps, +44% link/blanking margin);
-     safely keeps 4L6 (24 Gbps) on 24 Gbps-only TVs.
+     safely keeps 4L6 (24 Gbps) on 24 Gbps-only TVs and TMDS on HDMI 2.0 / 1080p TVs.
   6. Genuine FRL SPD InfoFrame (0x83) forwarding (trampoline frl_spd_sync): forwards DP SPD (e.g. "Google" / "Google Pixel TV",
      SDI=0x01) into AXI ch0 Slot 2 (0x840) and sets active slot count reg(0x68,0x41) = 3; leaves slot count at 2 if no SPD.
 
@@ -87,6 +88,8 @@ def enc_jal(rd: int, pc: int, target: int) -> bytes:
 TRAMP_ASM_SRC = r"""
 .section .text.tramp, "ax"
 .option rvc
+.globl detect_avi_base
+.globl tmds_avi_read_byte
 .globl frl_avi_sync
 .globl frl_spd_sync
 .globl axi_hdr_tail_hook
@@ -94,10 +97,61 @@ TRAMP_ASM_SRC = r"""
 .globl frl_mode3_bump
 
 /* ============================================================================
+ * 0. detect_avi_base: Shared DP AVI layout detector (used by BOTH FRL & TMDS)
+ *    Returns a0 = 0xF2 if DP 1.3+ Ver/Len (0x47:0xF0 in 2..4 && 0x47:0xF1 == 0x0D),
+ *    else 0xF0 (standard DP 1.2 PB1-first).
+ * ============================================================================ */
+detect_avi_base:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+
+    li   s0, 0xF0
+    li   a0, 0x47
+    li   a1, 0xF0
+    jal  ra, reg_read
+    andi a0, a0, 0xFF
+    addi t0, a0, -2
+    li   t1, 2
+    bltu t1, t0, .Ldet_done
+    li   a0, 0x47
+    li   a1, 0xF1
+    jal  ra, reg_read
+    andi a0, a0, 0xFF
+    li   t0, 0x0D
+    bne  a0, t0, .Ldet_done
+    li   s0, 0xF2
+
+.Ldet_done:
+    mv   a0, s0
+    lw   ra, 12(sp)
+    lw   s0, 8(sp)
+    addi sp, sp, 16
+    ret
+
+/* ============================================================================
+ * 0b. tmds_avi_read_byte(idx in a0): Hooked into stock TMDS AVI (0x15bf2 & 0x15c76)
+ *     Reads PB(1+idx) from auto-detected 0x47:(0xF0 or 0xF2)+idx so HDMI 2.0 4K LED
+ *     and 1080p TVs also get exact 16:9 aspect ratio, colorimetry, and quantization!
+ * ============================================================================ */
+tmds_avi_read_byte:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   s0, 8(sp)
+
+    mv   s0, a0
+    jal  ra, detect_avi_base
+    add  a1, a0, s0
+    li   a0, 0x47
+    jal  ra, reg_read
+
+    lw   ra, 12(sp)
+    lw   s0, 8(sp)
+    addi sp, sp, 16
+    ret
+
+/* ============================================================================
  * 1. frl_avi_sync: Universal DP AVI -> HDMI 2.1 FRL AVI (0x31:0x70..0x79)
- *    Auto-detects DP 1.3+ (DB0=2..4, DB1=0x0D -> PB1..5 at 0xF2..F6) vs
- *    standard DP 1.2 PB1-first (PB1..5 directly at 0xF0..F4).
- *    Falls back to untouched stock 0x1cdb6(0x40023d0) when DP AVI is absent.
  * ============================================================================ */
 frl_avi_sync:
     addi sp, sp, -32
@@ -120,30 +174,14 @@ frl_avi_sync:
     j    .Lavi_done
 
 .Ldp_avi_present:
-    /* Clear AVI changed status bit 3 (0x08) */
     li   a0, 0x47
     li   a1, 0x46
     li   a2, 0x08
     jal  ra, reg_write
 
-    /* Auto-detect AVI base: 0xF2 if (0x47:0xF0 in 2..4 && 0x47:0xF1 == 0x0D), else 0xF0 */
-    li   s4, 0xF0
-    li   a0, 0x47
-    li   a1, 0xF0
-    jal  ra, reg_read
-    andi a0, a0, 0xFF
-    addi t0, a0, -2
-    li   t1, 2
-    bltu t1, t0, .Lavi_hdr
-    li   a0, 0x47
-    li   a1, 0xF1
-    jal  ra, reg_read
-    andi a0, a0, 0xFF
-    li   t0, 0x0D
-    bne  a0, t0, .Lavi_hdr
-    li   s4, 0xF2
+    jal  ra, detect_avi_base
+    mv   s4, a0
 
-.Lavi_hdr:
     li   a0, 0x31
     li   a1, 0x70
     li   a2, 0x82
@@ -157,10 +195,10 @@ frl_avi_sync:
     li   a2, 0x0D
     jal  ra, reg_write
 
-    li   s0, 0x91          /* running sum = 0x82 + 0x02 + 0x0D */
+    li   s0, 0x91
     li   s1, 0
     lui  s2, 0x4002
-    lw   s3, 0x3d4(s2)     /* output color format Y[1:0] */
+    lw   s3, 0x3d4(s2)
     andi s3, s3, 3
     slli s3, s3, 5
 
@@ -179,7 +217,7 @@ frl_avi_sync:
     li   t0, 3
     bne  s1, t0, .Lwrite_pb
     bnez a2, .Lwrite_pb
-    lbu  a2, 0x533(s2)     /* fallback VIC if PB4 == 0 */
+    lbu  a2, 0x533(s2)
 
 .Lwrite_pb:
     add  s0, s0, a2
@@ -215,7 +253,6 @@ frl_avi_sync:
 
 /* ============================================================================
  * 2. frl_spd_sync: Forward DP SPD InfoFrame (0x83) -> AXI ch0 Slot 2 (0x840)
- *    Returns a0 = 1 if SPD written to Slot 2, 0 if no DP SPD present.
  * ============================================================================ */
 frl_spd_sync:
     addi sp, sp, -64
@@ -225,7 +262,6 @@ frl_spd_sync:
     sw   s2, 48(sp)
     sw   s3, 44(sp)
 
-    /* Check DP SPD/VSIF present (0x47:0x45 bit 1) AND HB1 == 0x83 (SPD) */
     li   a0, 0x47
     li   a1, 0x45
     jal  ra, reg_read
@@ -239,13 +275,11 @@ frl_spd_sync:
     li   t0, 0x83
     bne  a0, t0, .Lspd_none
 
-    /* Clear SPD/VSIF changed IRQ bit 4 (0x10) */
     li   a0, 0x47
     li   a1, 0x46
     li   a2, 0x10
     jal  ra, reg_write
 
-    /* Auto-detect payload start: 0x69 if DP 1.3+ (0x47:0x57 == 0x4C) or Ver=1,Len=25 at 0x67..68; else 0x67 */
     li   s2, 0x67
     li   a0, 0x47
     li   a1, 0x57
@@ -271,7 +305,6 @@ frl_spd_sync:
     li   s2, 0x69
 
 .Lspd_build:
-    /* Build 32-byte HDMI SPD packet at sp+0..sp+31: HB0=0x83, HB1=0x01, HB2=0x19, pad=0 */
     li   t0, 0x83
     sb   t0, 0(sp)
     li   t0, 0x01
@@ -282,7 +315,7 @@ frl_spd_sync:
     sb   zero, 30(sp)
     sb   zero, 31(sp)
 
-    li   s0, 0x9D          /* running sum = 0x83 + 0x01 + 0x19 */
+    li   s0, 0x9D
     li   s1, 0
     addi s3, sp, 5
 
@@ -303,7 +336,6 @@ frl_spd_sync:
     andi s0, s0, 0xFF
     sb   s0, 4(sp)
 
-    /* Copy 8 words (32 bytes) to AXI ch0 Slot 2 (offset 0x840) */
     mv   a0, sp
     li   a1, 8
     li   a2, 0
@@ -325,9 +357,7 @@ frl_spd_sync:
     ret
 
 /* ============================================================================
- * 3. axi_hdr_tail_hook: Replaces tail jump `j 0xed42` at 0x16048 (a0=0, a1=1).
- *    Writes Slot 2 SPD while AXI ch0 is still paused, enables AXI ch0 via ed42,
- *    bumps slot count 0x68:0x41 -> 3 if SPD active, then syncs FRL AVI.
+ * 3. axi_hdr_tail_hook: Atomic Slot 2 SPD + ed42(0,1) + FRL AVI sync
  * ============================================================================ */
 axi_hdr_tail_hook:
     addi sp, sp, -16
@@ -365,7 +395,6 @@ state23_frl_hook:
     addi sp, sp, -16
     sw   ra, 12(sp)
 
-    /* Poll HDR DRM update */
     li   a0, 0x47
     li   a1, 0x46
     jal  ra, reg_read
@@ -415,9 +444,7 @@ state23_frl_hook:
     j    ret_16740
 
 /* ============================================================================
- * 5. frl_mode3_bump: Hooked at 0x13440 inside select_frl_mode(0x131c2).
- *    On entry: a5 = 24000, s0 = required bw, s2 = 0x4001db0 (sink_max_frl in 0xd(s2)[3:0]).
- *    If s0 <= 24000 and sink_max_frl >= 4, upgrades 4L6 (mode 3) -> 4L8 (mode 4, 32 Gbps).
+ * 5. frl_mode3_bump: Upgrade 4L6 -> 4L8 (32 Gbps) when TV supports >= 4L8.
  * ============================================================================ */
 frl_mode3_bump:
     bltu a5, s0, .Lfrl_gt_24g
@@ -433,14 +460,6 @@ frl_mode3_bump:
     j    cont_13446
 """
 
-# Patch 2 (asm 0x16706..0x16719, 20 bytes exact):
-#   16706: lui  a5, 0x4002          (040027b7)
-#   1670a: lbu  a5, -0x243(a5)      (dbd7c783)
-#   1670e: addi a5, a5, -0x10       (17c1)
-#   16710: bgez a5, 0x1671a         (0007d563)
-#   16714: addi a4, a4, -0x17       (1725)
-#   16716: beqz a4, 0x16740         (c70d)
-#   16718: j    0x16882             (a2ad)
 PATCH2_BYTES = bytes.fromhex("b727000483c7d7dbc11763d5070025170dc7ada2")
 
 EXPECTED_EXT_TARGETS = {
@@ -458,9 +477,9 @@ EXPECTED_EXT_TARGETS = {
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Patch Hagibis SWC10 CS5563 V20.00.41.01 -> V20.00.41.04")
+    ap = argparse.ArgumentParser(description="Patch Hagibis SWC10 CS5563 V20.00.41.01 -> V20.00.41.05")
     ap.add_argument("stock_bin", help="Path to stock CS5563_65_69_V20.00.41.01_804101_SW2SHORT.bin")
-    ap.add_argument("out_bin", help="Output path for patched V20.00.41.04 .bin")
+    ap.add_argument("out_bin", help="Output path for patched V20.00.41.05 .bin")
     ap.add_argument("--llvm-bin", help="Directory containing clang, ld.lld, llvm-objcopy, llvm-objdump")
     ap.add_argument("--dump-asm", action="store_true", help="Print linked trampoline disassembly")
     args = ap.parse_args()
@@ -497,16 +516,20 @@ SECTIONS {{
         subprocess.check_call([lld, "-T", ld_path, o_path, "-o", elf_path])
         subprocess.check_call([objcopy, "-O", "binary", elf_path, bin_path])
 
+        want_syms = (
+            "detect_avi_base", "tmds_avi_read_byte",
+            "frl_avi_sync", "frl_spd_sync", "axi_hdr_tail_hook",
+            "state23_frl_hook", "frl_mode3_bump",
+        )
         syms = {}
         for ln in subprocess.check_output([objdump, "-t", elf_path], text=True).splitlines():
             parts = ln.split()
-            if len(parts) >= 5 and parts[-1] in ("frl_avi_sync", "frl_spd_sync", "axi_hdr_tail_hook", "state23_frl_hook", "frl_mode3_bump"):
+            if len(parts) >= 5 and parts[-1] in want_syms:
                 syms[parts[-1]] = int(parts[0], 16)
         disasm = subprocess.check_output([objdump, "-d", elf_path], text=True)
         if args.dump_asm:
             print(disasm)
 
-        # Automated jump-target safety audit: verify EVERY external call/jump hits exact expected address!
         tramp_bytes = open(bin_path, "rb").read()
         assert len(tramp_bytes) <= TRAMP_MAX_LEN, f"Trampoline too big: {len(tramp_bytes)} > {TRAMP_MAX_LEN}"
         valid_targets = set(EXPECTED_EXT_TARGETS.values())
@@ -517,7 +540,6 @@ SECTIONS {{
                 if not (TRAMP_ASM <= tgt < TRAMP_ASM + len(tramp_bytes)):
                     assert tgt in valid_targets, f"UNEXPECTED EXTERNAL JUMP TARGET 0x{tgt:x} in: {ln}"
 
-    # Apply all patches with exact original-byte assertions
     # Patch 1: AXI slot counter cap (0x0ED94)
     assert p[0x18000 + 0x0ED94 : 0x18000 + 0x0ED96] == bytes.fromhex("0507")
     p[0x18000 + 0x0ED94 : 0x18000 + 0x0ED96] = bytes.fromhex("0947")
@@ -541,13 +563,25 @@ SECTIONS {{
     assert p[0x18000 + 0x1671A : 0x18000 + 0x1671E] == bytes.fromhex("93056004")
     p[0x18000 + 0x1671A : 0x18000 + 0x1671E] = enc_jal(0, 0x1671A, syms["state23_frl_hook"])
 
-    # Hook 4: select_frl_mode 4L6 -> 4L8 bump when TV supports >= 4L8 (0x13440..0x13445: li a0,3; bgeu a5,s0,0x13218)
+    # Hook 4: select_frl_mode 4L6 -> 4L8 bump when TV supports >= 4L8 (0x13440..0x13445)
     assert p[0x18000 + 0x13440 : 0x18000 + 0x13446] == bytes.fromhex("0d45e3fb87dc")
     p[0x18000 + 0x13440 : 0x18000 + 0x13446] = enc_jal(0, 0x13440, syms["frl_mode3_bump"]) + bytes.fromhex("0100")
 
-    # Bump version 0x804101 -> 0x804104 (V20.00.41.04)
+    # Hook 5a: Stock TMDS AVI PB1 read (0x15bf2..0x15bfd) -> c.li a0, 0; jal ra, tmds_avi_read_byte; 3x c.nop
+    assert p[0x18000 + 0x15BF2 : 0x18000 + 0x15BFE] == bytes.fromhex("9305200f13057004eff0eee4")
+    p[0x18000 + 0x15BF2 : 0x18000 + 0x15BFE] = (
+        bytes.fromhex("0145") + enc_jal(1, 0x15BF4, syms["tmds_avi_read_byte"]) + bytes.fromhex("010001000100")
+    )
+
+    # Hook 5b: Stock TMDS AVI PB2..13 read (0x15c76..0x15c81) -> c.mv a0, s0; jal ra, tmds_avi_read_byte; 3x c.nop
+    assert p[0x18000 + 0x15C76 : 0x18000 + 0x15C82] == bytes.fromhex("9305240f13057004eff0aedc")
+    p[0x18000 + 0x15C76 : 0x18000 + 0x15C82] = (
+        bytes.fromhex("2285") + enc_jal(1, 0x15C78, syms["tmds_avi_read_byte"]) + bytes.fromhex("010001000100")
+    )
+
+    # Bump version 0x804101 -> 0x804105 (V20.00.41.05)
     assert p[0x3B671] == 0x01
-    p[0x3B671] = 0x04
+    p[0x3B671] = 0x05
 
     # Recompute CRCs
     struct.pack_into("<I", p, 0x3AFF0, appcrc(p[0x1C000:0x3AFF0]))
@@ -560,7 +594,7 @@ SECTIONS {{
     assert struct.unpack_from("<I", p, 0x3BFFC)[0] == jamcrc(p[0x3B000:0x3BFFC])
 
     open(args.out_bin, "wb").write(p)
-    print(f"[OK] Wrote patched V20.00.41.04_804104 ({len(p)} bytes, tramp={len(tramp_bytes)}/{TRAMP_MAX_LEN}B, all jump targets & 4 CRCs valid) -> {args.out_bin}")
+    print(f"[OK] Wrote patched V20.00.41.05_804105 ({len(p)} bytes, tramp={len(tramp_bytes)}/{TRAMP_MAX_LEN}B, all jump targets & 4 CRCs valid) -> {args.out_bin}")
     print("     Symbols:", {k: hex(v) for k, v in syms.items()})
 
 

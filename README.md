@@ -189,7 +189,7 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 - **Cable:** Direct **4-lane USB-C to HDMI** adapter with PD pass-through:
   - *18 Gbps HDMI 2.0 (`dp_bpc=8`, auto-detected):* e.g. **Anker Nano USB-C to HDMI 140W PD (`A87E0`)** → `4K 59.94Hz RGB 8B TM` (17.82 Gbps full RGB 4:4:4 + dynamic BT.2020 HDR10/HLG).
   - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`, auto-detected):* e.g. **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** → true **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4).
-    - **Custom `CS5563` HDMI 2.1 FRL Firmware Fix (`tools/cs5563_frl_fix/`):** Stock Hagibis `CS5563` firmware (`V20.00.41.01`) freezes dynamic HDR10/AVI InfoFrame updates once in steady-state FRL (`state 23`) and overflows its AXI packet counter after 6 toggles. Our open-source RV32IMC patcher (`patch_cs5563.py`) + macOS/Linux USB flasher (`flash_cs5563.py`, no Windows required; never touches the permanent `VID 1F29` Stage-1 recovery bootloader) builds **`V20.00.41.04`** from your own stock Hagibis `.bin` to enable unlimited atomic HDR10/HLG/SDR switching, auto-detecting universal `DP AVI → HDMI 2.1 FRL AVI` (`BT.2020`/`BT.709` + `Limited`/`Full`), FRL SPD (`0x83`) forwarding into AXI ch0 Slot 2, and safe `4L6 → 4L8` (32 Gbps) link margin on `>= 32 Gbps` TVs while keeping Mac/other hosts 100% stock.
+    - **Custom `CS5563` HDMI 2.1 FRL + Universal TMDS Firmware Fix (`tools/cs5563_frl_fix/`):** Stock Hagibis `CS5563` firmware (`V20.00.41.01`) freezes dynamic HDR10/AVI InfoFrame updates once in steady-state FRL (`state 23`) and overflows its AXI packet counter after 6 toggles. Our open-source RV32IMC patcher (`patch_cs5563.py`) + macOS/Linux USB flasher (`flash_cs5563.py`, no Windows required; never touches the permanent `VID 1F29` Stage-1 recovery bootloader) builds **`V20.00.41.05`** from your own stock Hagibis `.bin` to enable unlimited atomic HDR10/HLG/SDR switching, auto-detecting universal `PB1-first` + `Ver/Len` `DP AVI` forwarding in **both** HDMI 2.1 FRL (4K OLED) and HDMI 1.4/2.0 TMDS (1080p / 4K LED TVs), FRL SPD (`0x83`) forwarding into AXI ch0 Slot 2, and safe `4L6 → 4L8` (32 Gbps) link margin on `>= 32 Gbps` TVs while keeping Mac/other hosts 100% stock.
     - Manual bit-depth override anytime: `echo 8 > /data/local/tmp/.dp_bpc` or `echo 10 > /data/local/tmp/.dp_bpc` (remove file for automatic detection).
 - **Power:** Use a **30W–60W+ USB-C PD wall charger** with a quality USB-C cable into the adapter's PD port.
 
@@ -244,7 +244,7 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
     └── enable_tcpip.sh                       # Persistent wireless ADB on port 5555
 └── tools/
     └── cs5563_frl_fix/
-        ├── patch_cs5563.py                   # RV32IMC patcher (stock V20.00.41.01 -> V20.00.41.04: FRL 4L8, state-23 HDR, atomic AXI, universal AVI & SPD)
+        ├── patch_cs5563.py                   # RV32IMC patcher (stock V20.00.41.01 -> V20.00.41.05: FRL 4L8, state-23 HDR, atomic AXI, universal FRL+TMDS AVI & SPD)
         └── flash_cs5563.py                   # Safe macOS/Linux libusb flasher (128 KB user partition only; verifies all 4 CRCs)
 ```
 
