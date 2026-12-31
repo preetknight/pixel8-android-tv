@@ -65,8 +65,16 @@ if [ -x /data/local/tmp/auto_hdr ]; then
     EDID_SYNC="$(/data/local/tmp/auto_hdr --sync-edid 2>/dev/null)"
 fi
 
-# Bounce HPD only if external display lacks 3840x2160 OR dp_bpc changed (e.g., 8 <-> 10 cable/TV swap)
-if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+# Bounce HPD only if external display lacks 3840x2160 OR dp_bpc changed (e.g., 8 <-> 10 cable/TV swap).
+# Skip soft HPD bounce on VIA Labs VL605 (port0-partner.0 + dp_bpc=10): soft HPD without a PD Alt-Mode reset
+# can trigger an 8s EQ-fallback cascade on VL605; Section 4 handles VL605 HBR3 + 10-bit lock cleanly in ~1.4s!
+IS_VL605_10B=0
+if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
+   [ -d /sys/bus/typec/drivers/typec_displayport/port0-partner.0 ]; then
+    IS_VL605_10B=1
+fi
+if [ "$IS_VL605_10B" = "0" ] && \
+   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    ( echo "$EDID_SYNC" | grep -q "chg=1" || ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160" ); then
     echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
     /system/bin/sleep 0.3
@@ -162,7 +170,7 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
                 HDCP_DONE=1
                 break
             fi
-            if [ "$_w" = "7" ] && dmesg 2>/dev/null | tail -n 80 | grep -q "CP not requested"; then
+            if [ "$_w" = "6" ] && dmesg 2>/dev/null | grep "exynos-drm-hdcp" | tail -n 1 | grep -q "CP not requested"; then
                 break
             fi
             /system/bin/sleep 0.2

@@ -172,7 +172,7 @@ if [ "$MODE" = "--hotplug" ]; then
             HDCP_DONE=1
             break
         fi
-        if [ "$_h" = "6" ] && dmesg 2>/dev/null | tail -n 80 | grep -q "CP not requested"; then
+        if [ "$_h" = "6" ] && dmesg 2>/dev/null | grep "exynos-drm-hdcp" | tail -n 1 | grep -q "CP not requested"; then
             break
         fi
         /system/bin/sleep 0.2
