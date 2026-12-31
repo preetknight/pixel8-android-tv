@@ -195,6 +195,7 @@ public class Keep4KHDR implements Runnable {
             int lastInternalPower = -1;
             boolean wasDisconnected = false;
             int disconnectedTicks = 0;
+            int dummyDisplayTicks = 0;
             int audioRecheckTicks = 0;
             boolean splashWasActive = new File("/dev/boot_splash_active").exists();
 
@@ -206,10 +207,21 @@ public class Keep4KHDR implements Runnable {
                     if (id != INTERNAL_ID) {
                         foundExternal = true;
                         Object token = getToken.invoke(null, id);
+                        // LG OLED + VL605 briefly raises HPD ~2s before HDMI EDID is ready, creating a
+                        // transient EDID-less dummy display (id == port number, e.g. 123). Defer hotplug
+                        // splash up to ~4s until the real EDID display (64-bit stable ID) arrives so we
+                        // never race the 2nd HPD pulse or cache a dead display's layerStack!
+                        if (wasDisconnected && id < 10000L && dummyDisplayTicks < 8) {
+                            dummyDisplayTicks++;
+                            System.out.println("Deferring hotplug splash for transient EDID-less display " + id + " (tick " + dummyDisplayTicks + ")");
+                            continue;
+                        }
+                        if (id >= 10000L) dummyDisplayTicks = 0;
                         if (id != lastHandledId) {
                             if (wasDisconnected) {
                                 wasDisconnected = false;
                                 disconnectedTicks = 0;
+                                dummyDisplayTicks = 0;
                                 System.out.println("External TV reconnected (display " + id + ") — triggering Google Pixel TV splash");
                                 launchHotplugSplash();
                             }
@@ -278,6 +290,7 @@ public class Keep4KHDR implements Runnable {
                 } else {
                     lastHandledId = -1;
                     audioRecheckTicks = 0;
+                    dummyDisplayTicks = 0;
                     deleteFile("/dev/dp_mode_ready");
                     disconnectedTicks++;
                     if (disconnectedTicks == 2) {
@@ -297,7 +310,7 @@ public class Keep4KHDR implements Runnable {
                     }
                 }
                 splashWasActive = splashNow;
-                Thread.sleep(foundExternal ? 1500 : 500);
+                Thread.sleep((foundExternal && dummyDisplayTicks == 0) ? 1500 : 500);
                 } catch (Throwable loopErr) {
                     loopErr.printStackTrace(System.out);
                     try { Thread.sleep(1500); } catch (Throwable ignored) {}

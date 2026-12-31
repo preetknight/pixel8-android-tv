@@ -167,6 +167,10 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
     setprop service.bootanim.exit 1 2>/dev/null
     /system/bin/sleep 0.3
+    LIVE_LS="$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayViewport{type=EXTERNAL,[^}]*displayId=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    if [ -n "$LIVE_LS" ] && [ "$LIVE_LS" != "0" ] && [ "$LIVE_LS" != "1" ]; then
+        SAVED_LS="$LIVE_LS"
+    fi
     app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
     /system/bin/sleep 0.1
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null

@@ -67,6 +67,11 @@ if [ "$MODE" = "--hotplug" ]; then
     done
     dp_up || exit 0
 
+    # Sync TV EDID HDR & dp_bpc (in case real EDID arrived after a transient EDID-less HPD)
+    if [ -x /data/local/tmp/auto_hdr ]; then
+        /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
+    fi
+
     # Wait up to 1.8s for any torn-down HDR player SurfaceView to release BT2100_PQ/HLG colorMode
     for _c in $(seq 1 12); do
         dp_up || exit 0
@@ -210,11 +215,17 @@ for _p in $(seq 1 22); do
     /system/bin/sleep 0.25
 done
 
-# Silky 50ms fade-out -> zero-blink layerStack restore -> 132ms Cinema Fade directly into launcher
+# Silky 50ms fade-out -> zero-blink live layerStack restore -> 132ms Cinema Fade directly into launcher
 insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
 setprop service.bootanim.exit 1 2>/dev/null
 /system/bin/sleep 0.3
 if dp_up; then
+    # ALWAYS query the LIVE external displayId right at restore time (immune to double-HPD / PD-reset
+    # layerStack increments that would otherwise leave the physical display on a dead layerStack!)
+    LIVE_LS="$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayViewport{type=EXTERNAL,[^}]*displayId=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    if [ -n "$LIVE_LS" ] && [ "$LIVE_LS" != "0" ] && [ "$LIVE_LS" != "1" ]; then
+        SAVED_LS="$LIVE_LS"
+    fi
     app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
     /system/bin/sleep 0.1
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
