@@ -205,16 +205,23 @@ MUTE_PID=""
 
 setprop service.bootanim.exit 0 2>/dev/null
 start bootanim 2>/dev/null
+# Wait until BootAnimation surface is actually live in SurfaceFlinger + Frame 0 composited
+# before lifting the black curtain (eliminates any pre-animation launcher flash!)
+for _ba in $(seq 1 18); do
+    dp_up || exit 0
+    dumpsys SurfaceFlinger --list 2>/dev/null | grep -q "BootAnimation" && break
+    /system/bin/sleep 0.1
+done
+/system/bin/sleep 0.18
+dp_up || exit 0
 # Launch chime in a detached subshell so SIGCHLD never interrupts sleep
 if [ -f "$CHIME_WAV" ]; then
     ( app_process /system/bin Set4KHDR --play-wav "$CHIME_WAV" >/dev/null 2>&1 & )
 fi
-/system/bin/sleep 0.25
-dp_up || exit 0
 insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
 
-# Play full 5.5s animation (abort immediately if cable unplugged mid-splash!)
-for _p in $(seq 1 11); do
+# Play full animation (abort immediately if cable unplugged mid-splash!)
+for _p in $(seq 1 10); do
     if ! dp_up; then
         exit 0
     fi

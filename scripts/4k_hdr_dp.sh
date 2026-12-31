@@ -186,13 +186,19 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     wait "$MUTE_GUARD_PID" 2>/dev/null
     setprop service.bootanim.exit 0 2>/dev/null
     start bootanim 2>/dev/null
+    # Wait until BootAnimation surface is actually live in SurfaceFlinger + Frame 0 composited
+    # before lifting the black curtain (eliminates any pre-animation launcher flash under cold-boot CPU load!)
+    for _ba in $(seq 1 18); do
+        dumpsys SurfaceFlinger --list 2>/dev/null | grep -q "BootAnimation" && break
+        /system/bin/sleep 0.1
+    done
+    /system/bin/sleep 0.18
     # Launch chime in a detached subshell so its SIGCHLD never interrupts busybox ash sleep!
     if [ -f /data/adb/modules/dp_hdr10/boot_chime.wav ]; then
         ( app_process /system/bin Set4KHDR --play-wav /data/adb/modules/dp_hdr10/boot_chime.wav >/dev/null 2>&1 & )
     fi
-    /system/bin/sleep 0.25
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
-    /system/bin/sleep 5.6
+    /system/bin/sleep 5.4
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
     setprop service.bootanim.exit 1 2>/dev/null
     /system/bin/sleep 0.3
