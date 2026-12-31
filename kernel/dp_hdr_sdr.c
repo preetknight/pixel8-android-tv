@@ -79,22 +79,37 @@ static inline u32 detect_vl605(void) {
     return 0U;
 }
 
-static inline u32 unlock_vl605_10bit(void) {
+static inline u32 unlock_vl605_10bit(u8 *out_bw, u8 *out_lanes) {
     /* VIA Labs VL605 rewrites Base EDID Byte 20 to 0xA5 (8 bpc), clamping Linux DRM
      * connector.display_info.bpc to 8 even when dp_bpc=10 (HDMI 2.1 FRL TV).
-     * Override display_info.bpc (8->12) & state->max_bpc (10) when req_bpc==10 so the
-     * next modeset cleanly enables hardware 10-bit RGB + HDMI 2.1 FRL (RGB 10B 4L8).
+     * CRITICAL SAFETY GUARD: 4K@59.94Hz 10-bit RGB (30 bpp) requires 17.82 Gbps,
+     * which EXCEEDS 4-lane HBR2 (5400 Mbps, 17.28 Gbps effective) and causes severe
+     * split-screen/solarized corruption if enabled on an HBR2 fallback link!
+     * Only unlock display_info.bpc (8->12) when DPCD 0x0100 >= 0x1E (HBR3 8.1 Gbps)
+     * AND 4 lanes are trained; if trained below HBR3, actively clamp back to 8-bit!
      */
+    u8 lnk[2] = { 0U, 0U };
+    int lnk_ok = (dp_dpcd_read_for_hdcp22(0x0100U, 2U, lnk) == 0);
+    if (out_bw)    *out_bw    = lnk[0];
+    if (out_lanes) *out_lanes = lnk[1] & 0x1FU;
+
     u8 *dp = (u8 *)dp_drvdata;
     if (!dp) return 0U;
     u32 info_bpc = *(volatile u32 *)(dp + 0x158);
     u8 *state    = *(u8 * volatile *)(dp + 0x7b8);
     if (!state) return 0U;
     u8 req_bpc   = *(volatile u8 *)(state + 0x88);
-    if (info_bpc == 8U && req_bpc == 10U) {
-        *(volatile u32 *)(dp + 0x158) = 12U;
-        *(volatile u8 *)(state + 0x89) = 10U;
-        return 1U;
+
+    if (lnk_ok && lnk[0] >= 0x1EU && (lnk[1] & 0x1FU) == 4U) {
+        if (info_bpc == 8U && req_bpc == 10U) {
+            *(volatile u32 *)(dp + 0x158) = 12U;
+            *(volatile u8 *)(state + 0x89) = 10U;
+            return 1U;
+        }
+    } else if (info_bpc > 8U) {
+        *(volatile u32 *)(dp + 0x158) = 8U;
+        *(volatile u8 *)(state + 0x89) = 8U;
+        return 2U;
     }
     return 0U;
 }
@@ -210,7 +225,8 @@ int init_module(void) {
     }
 
     u32 is_vl605 = detect_vl605();
-    u32 unlocked = is_vl605 ? unlock_vl605_10bit() : 0U;
+    u8 lnk_bw = 0U, lnk_lanes = 0U;
+    u32 unlocked = is_vl605 ? unlock_vl605_10bit(&lnk_bw, &lnk_lanes) : 0U;
 
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
@@ -282,9 +298,9 @@ int init_module(void) {
     // 5. Program Tensor G3 DQE1 (Full Range + 1:1 linear DEGAMMA on VL605, Limited on CS5563/TMDS)
     apply_dqe1_sdr(dp_ctrl, is_vl605);
 
-    _printk("dp_hdr_sdr: 0x5d84 DP1.4a SDR (%s) mute=%u fade=%u chg=%d bpc_unlock=%u avi=%08x/%08x 5c08=%08x\n",
+    _printk("dp_hdr_sdr: 0x5d84 DP1.4a SDR (%s) mute=%u fade=%u chg=%d bpc_unlock=%u lnk=%02x/%u avi=%08x/%08x 5c08=%08x\n",
             is_vl605 ? (is10 ? "10b-Full-VL605" : "8b-Full-VL605") : (is10 ? "10b-Lim" : "8b-Lim"),
-            mute, fade, hdr_changed, unlocked,
+            mute, fade, hdr_changed, unlocked, (u32)lnk_bw, (u32)lnk_lanes,
             readl_raw(base + 0xc40), readl_raw(base + 0xc44), readl_raw(base + 0xc08));
 
     iounmap((void *)base);

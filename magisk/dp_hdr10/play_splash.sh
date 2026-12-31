@@ -91,15 +91,67 @@ if [ "$MODE" = "--hotplug" ]; then
         sleep 0.2
     done
 
-    # Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND black curtain (mute=1)
-    # so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE handshake (zero re-blank when mute=0 lifts!)
-    # Also unlocks 10-bit FRL on VIA Labs VL605 (EDID Byte 20=8bpc) behind the curtain if still in 8-bit!
+    # Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND black curtain (mute=1).
+    # VIA Labs VL605 can occasionally fall back from HBR3 (8100 Mbps, 0x1e) to HBR2/HBR on warm TV wake;
+    # a clean USB-C PD DP Alt Mode Exit/Enter reset behind the black curtain recovers HBR3 (lnk=1e/4)
+    # without touching USB PD charging, then unlocks 10-bit FRL (RGB 10B 4L8) cleanly!
     echo sdr > /data/local/tmp/.hdr_state 2>/dev/null
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+    DP_ALT_DEV="port0-partner.0"
+    DP_ALT_DRV="/sys/bus/typec/drivers/typec_displayport"
     if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
-       dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605"; then
+       echo "$LAST_SDR" | grep -q "Full-VL605" && \
+       ! echo "$LAST_SDR" | grep -q "lnk=1e/4" && \
+       [ -d "$DP_ALT_DRV/$DP_ALT_DEV" ]; then
+        for _r in 1 2 3; do
+            [ ! -d "/sys/class/typec/port0-partner/$DP_ALT_DEV" ] && exit 0
+            HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+            echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/usbc_cable_disconnect 2>/dev/null
+            echo "$DP_ALT_DEV" > "$DP_ALT_DRV/unbind" 2>/dev/null
+            /system/bin/sleep 0.7
+            [ ! -d "/sys/class/typec/port0-partner/$DP_ALT_DEV" ] && exit 0
+            echo "$DP_ALT_DEV" > "$DP_ALT_DRV/bind" 2>/dev/null
+            for _up in $(seq 1 25); do
+                dp_up && break
+                /system/bin/sleep 0.15
+            done
+            dp_up || exit 0
+            /system/bin/sleep 0.4
+            insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+            LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+            if echo "$LAST_SDR" | grep -q "lnk=1e/4"; then
+                for _e in $(seq 1 15); do
+                    dp_up || exit 0
+                    EXT_IDS="$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)"
+                    [ -n "$EXT_IDS" ] && break
+                    /system/bin/sleep 0.15
+                done
+                for ext_id in $EXT_IDS; do
+                    cmd display enable-display "$ext_id" >/dev/null 2>&1
+                done
+                app_process /system/bin Set4KHDR >/dev/null 2>&1
+                /system/bin/sleep 0.4
+                insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+                LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+                break
+            fi
+        done
+        # Refresh external display layerStack after PD Alt Mode re-entry
+        for _s2 in $(seq 1 15); do
+            dp_up || exit 0
+            SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
+            if [ -n "$SAVED_LS" ] && [ "$SAVED_LS" != "1" ]; then
+                break
+            fi
+            /system/bin/sleep 0.2
+        done
+    fi
+
+    if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
+       echo "$LAST_SDR" | grep -q "8b-Full-VL605.*lnk=1e/4"; then
         app_process /system/bin Set4KHDR --bounce-10b >/dev/null 2>&1
-        sleep 0.4
+        /system/bin/sleep 0.4
         insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     fi
 

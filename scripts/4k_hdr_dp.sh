@@ -71,10 +71,31 @@ fi
 if [ -x /data/local/tmp/auto_hdr ]; then
     /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
 fi
-# Pre-unlock 10-bit BPC on VIA Labs VL605 (EDID Byte 20=8bpc) BEFORE Set4KHDR switches 1080p -> 4K@59.94Hz
+# Pre-unlock 10-bit BPC on VIA Labs VL605 (EDID Byte 20=8bpc) BEFORE Set4KHDR switches 1080p -> 4K@59.94Hz;
+# if VL605 trained below HBR3 (lnk != 1e/4), perform up to 3 clean USB-C PD DP Alt Mode resets behind mute=1!
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    BOOT_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+    if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
+       echo "$BOOT_SDR" | grep -q "Full-VL605" && \
+       ! echo "$BOOT_SDR" | grep -q "lnk=1e/4" && \
+       [ -d /sys/bus/typec/drivers/typec_displayport/port0-partner.0 ]; then
+        for _r in 1 2 3; do
+            echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/usbc_cable_disconnect 2>/dev/null
+            echo port0-partner.0 > /sys/bus/typec/drivers/typec_displayport/unbind 2>/dev/null
+            /system/bin/sleep 0.7
+            echo port0-partner.0 > /sys/bus/typec/drivers/typec_displayport/bind 2>/dev/null
+            for _up in $(seq 1 25); do
+                [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+                [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && break
+                /system/bin/sleep 0.15
+            done
+            /system/bin/sleep 0.4
+            insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+            dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "lnk=1e/4" && break
+        done
+    fi
 fi
 HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
@@ -86,7 +107,7 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ]; then
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
-    if dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605"; then
+    if dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605.*lnk=1e/4"; then
         app_process /system/bin Set4KHDR --bounce-10b >>/data/local/tmp/set4k.log 2>&1
         sleep 0.4
     fi
