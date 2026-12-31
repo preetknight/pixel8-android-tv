@@ -23,9 +23,16 @@ if [ -f /data/adb/modules/dp_hdr10/system/vendor/lib64/libexynosdisplay.so ] && 
         stop zygote
         stop surfaceflinger
         stop vendor.hwcomposer-3
-        sleep 1
+        for _s in 1 2 3 4 5 6 7 8; do
+            [ -z "$(pidof android.hardware.composer.hwc3-service.pixel 2>/dev/null)" ] && break
+            /system/bin/sleep 0.1
+        done
         start vendor.hwcomposer-3
-        sleep 1
+        for _s in 1 2 3 4 5 6 7 8; do
+            [ -n "$(pidof android.hardware.composer.hwc3-service.pixel 2>/dev/null)" ] && break
+            /system/bin/sleep 0.1
+        done
+        /system/bin/sleep 0.2
         start surfaceflinger
         start zygote
     fi
@@ -62,9 +69,17 @@ fi
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    ( echo "$EDID_SYNC" | grep -q "chg=1" || ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "resolution=3840x2160" ); then
     echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
-    sleep 1
+    /system/bin/sleep 0.3
     echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd
-    sleep 3
+    for _hp in $(seq 1 20); do
+        if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+           [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && \
+           dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "toInternalDisplay=false"; then
+            break
+        fi
+        /system/bin/sleep 0.15
+    done
+    /system/bin/sleep 0.3
 fi
 
 # 4. Sync TV EDID HDR mask & lock best resolution (4K@59.94Hz on 4K TV / 1080p on Full HD TV)
@@ -114,11 +129,13 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     fi
 fi
 
-wm size 2160x3840 -d 0
-wm density 640 -d 0
-cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
-cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
-cmd window user-rotation -d 0 lock 1 2>/dev/null
+(
+    wm size 2160x3840 -d 0
+    wm density 640 -d 0
+    cmd window set-ignore-orientation-request -d 0 true 2>/dev/null
+    cmd window fixed-to-user-rotation -d 0 enabled 2>/dev/null
+    cmd window user-rotation -d 0 lock 1 2>/dev/null
+) >/dev/null 2>&1 &
 
 # 5. Start Keep4KHDR (--skip-first-hdr avoids a redundant 4K->1080p->4K mode bounce right after Set4KHDR!)
 kill -9 $(pidof auto_hdr) 2>/dev/null
@@ -152,10 +169,10 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
         done
         insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
         if [ "$HDCP_DONE" = "1" ]; then
-            /system/bin/sleep 1.4
+            /system/bin/sleep 0.7
         fi
     else
-        /system/bin/sleep 1.4
+        /system/bin/sleep 0.6
     fi
     rm -f /dev/boot_splash_mute
     wait "$MUTE_GUARD_PID" 2>/dev/null

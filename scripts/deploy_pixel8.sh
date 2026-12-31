@@ -33,6 +33,9 @@ echo "=== 3. Pushing runtime binaries, kernel modules, DEX, and scripts ==="
 "${ADB[@]}" push build/dp_hdr_hlg.ko   /data/local/tmp/dp_hdr_hlg.ko
 "${ADB[@]}" push build/set_4k_hdr.dex  /data/local/tmp/set_4k_hdr.dex
 "${ADB[@]}" push build/keep_4k_hdr.dex /data/local/tmp/keep_4k_hdr.dex
+if [ -f build/dpp_helper.dex ]; then
+    "${ADB[@]}" push build/dpp_helper.dex /data/local/tmp/dpp_helper.dex
+fi
 "${ADB[@]}" push build/auto_hdr        /data/local/tmp/auto_hdr
 "${ADB[@]}" push build/tv_mouse        /data/local/tmp/tv_mouse.new
 "${ADB[@]}" push scripts/auto_hdr.sh   /data/local/tmp/auto_hdr.sh
