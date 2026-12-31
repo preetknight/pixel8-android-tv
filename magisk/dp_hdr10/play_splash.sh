@@ -77,7 +77,14 @@ if [ "$MODE" = "--hotplug" ]; then
 
     # Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND black curtain (mute=1)
     # so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE handshake (zero re-blank when mute=0 lifts!)
+    # Also unlocks 10-bit FRL on VIA Labs VL605 (EDID Byte 20=8bpc) behind the curtain if still in 8-bit!
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
+       dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605"; then
+        app_process /system/bin Set4KHDR --bounce-10b >/dev/null 2>&1
+        sleep 0.4
+        insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    fi
 
     # Wait for the NEW HDCP 2.2 completion for this hotplug (capped at 6.0s for non-HDCP TVs) + 1.8s settle
     HDCP_DONE=0

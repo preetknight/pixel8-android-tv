@@ -27,25 +27,31 @@ typedef signed int         s32;
 typedef signed long        s64;
 
 /* Linux AArch64 syscall numbers */
+#define SYS_dup3            24
 #define SYS_ioctl           29
 #define SYS_openat          56
 #define SYS_close           57
+#define SYS_pipe2           59
 #define SYS_read            63
 #define SYS_write           64
 #define SYS_ppoll           73
 #define SYS_exit            93
 #define SYS_nanosleep       101
 #define SYS_clock_gettime   113
+#define SYS_kill            129
 #define SYS_clone           220
 #define SYS_execve          221
 #define SYS_wait4           260
 
+#define SIGKILL             9
 #define SIGCHLD             17
 
 #define AT_FDCWD            (-100)
 #define O_RDONLY            0
 #define O_WRONLY            1
 #define O_RDWR              2
+#define O_CREAT             0100
+#define O_TRUNC             01000
 #define O_NONBLOCK          04000
 #define O_CLOEXEC           02000000
 
@@ -192,13 +198,40 @@ static void copy_str(char *dst, const char *src, u64 maxn) {
     dst[i] = 0;
 }
 
-static int str_contains(const char *hay, const char *needle) {
+static const char *str_find(const char *hay, const char *needle) {
     for (int i = 0; hay[i]; i++) {
         int j = 0;
         while (needle[j] && hay[i + j] == needle[j]) j++;
-        if (!needle[j]) return 1;
+        if (!needle[j]) return &hay[i];
     }
     return 0;
+}
+
+static int str_contains(const char *hay, const char *needle) {
+    return str_find(hay, needle) != 0;
+}
+
+static int str_starts_with(const char *s, const char *prefix) {
+    int i = 0;
+    while (prefix[i]) {
+        if (s[i] != prefix[i]) return 0;
+        i++;
+    }
+    return 1;
+}
+
+static int parse_int(const char *p, int *out) {
+    while (*p == ' ' || *p == '\t') p++;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    if (*p < '0' || *p > '9') return 0;
+    int v = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        p++;
+    }
+    *out = neg ? -v : v;
+    return 1;
 }
 
 static s64 now_ms(void) {
@@ -228,15 +261,220 @@ static void emit_syn(int ufd) {
     emit_ev(ufd, EV_SYN, SYN_REPORT, 0);
 }
 
-/* Android 17 (CP4A) CursorInputMapper applies Rotation270 to uinput mice on rotated display 0 (user_rotation=1),
- * mapping +REL_X -> TV Down (+Y) and +REL_Y -> TV Left (-X). Apply exact inverse (+90 deg) so D-Pad Right/Left/Down/Up
- * move the TV cursor Right (+X), Left (-X), Down (+Y), and Up (-Y) respectively. */
-static void emit_move(int ufd, int dx, int dy) {
-    int rel_x = dy;
-    int rel_y = -dx;
+/* Dynamically compensate for Android's live two-stage mouse rotation pipeline:
+ *   Stage 1 (CursorInputMapper::sync): calls rotateDelta(m) = R_cw((-m) mod 4), where m in {0..3}
+ *     is the mapper's Orientation (Rotation0/90/180/270).
+ *   Stage 2 (PointerController::move): applies DisplayInfo.transform(ROT_c) = R_cw(c), where c in {0..3}
+ *     is the active Pointer Display's Transform (ROT_0/90/180/270).
+ * Net Android transform = R_cw((c - m) mod 4).
+ * On Pixel 8 TV mirroring, Display 0's SurfaceFlinger DisplayInfo.transform can be stale ROT_0 right after
+ * boot (while internal OLED is powered off) and later sync to ROT_270 after hotplug/rotation events.
+ * Querying both live from `dumpsys input` on Mouse Mode entry guarantees exact inverse R_cw((m - c) mod 4)
+ * across every boot, hotplug, rotation change, external display ID, and Android update. */
+static void emit_move(int ufd, int dx, int dy, int inv_rot) {
+    int rel_x, rel_y;
+    switch (inv_rot & 3) {
+        case 1:  rel_x = -dy; rel_y =  dx; break;
+        case 2:  rel_x = -dx; rel_y = -dy; break;
+        case 3:  rel_x =  dy; rel_y = -dx; break;
+        default: rel_x =  dx; rel_y =  dy; break;
+    }
     if (rel_x != 0) emit_ev(ufd, EV_REL, REL_X, rel_x);
     if (rel_y != 0) emit_ev(ufd, EV_REL, REL_Y, rel_y);
     if (rel_x != 0 || rel_y != 0) emit_syn(ufd);
+}
+
+static void write_mouse_state(int mapper_rot, int ctrl_rot, int disp_id, int inv_rot) {
+    const char path[] = "/data/local/tmp/.tv_mouse_state";
+    int fd = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)path,
+                       O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    char buf[64];
+    int k = 0;
+    const char p1[] = "m="; for (int i = 0; p1[i]; i++) buf[k++] = p1[i];
+    buf[k++] = (mapper_rot >= 0) ? (char)('0' + mapper_rot) : '?';
+    const char p2[] = " c="; for (int i = 0; p2[i]; i++) buf[k++] = p2[i];
+    buf[k++] = (ctrl_rot >= 0) ? (char)('0' + ctrl_rot) : '?';
+    const char p3[] = " d="; for (int i = 0; p3[i]; i++) buf[k++] = p3[i];
+    if (disp_id < 0) {
+        buf[k++] = '?';
+    } else if (disp_id >= 10) {
+        buf[k++] = (char)('0' + (disp_id / 10) % 10);
+        buf[k++] = (char)('0' + (disp_id % 10));
+    } else {
+        buf[k++] = (char)('0' + disp_id);
+    }
+    const char p4[] = " inv="; for (int i = 0; p4[i]; i++) buf[k++] = p4[i];
+    buf[k++] = (char)('0' + (inv_rot & 3));
+    buf[k++] = '\n';
+    sys3(SYS_write, (u64)fd, (u64)buf, (u64)k);
+    sys1(SYS_close, (u64)fd);
+}
+
+static int query_cursor_inv_rot(int *out_mapper, int *out_ctrl, int *out_disp) {
+    int pfd[2];
+    if (sys2(SYS_pipe2, (u64)pfd, O_CLOEXEC) < 0) return -1;
+
+    s64 pid = sys5(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (pid < 0) {
+        sys1(SYS_close, (u64)pfd[0]);
+        sys1(SYS_close, (u64)pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        if (pfd[1] != 1) {
+            sys3(SYS_dup3, (u64)pfd[1], 1, 0);
+            sys1(SYS_close, (u64)pfd[1]);
+        }
+        if (pfd[0] != 1) sys1(SYS_close, (u64)pfd[0]);
+        const char devnull[] = "/dev/null";
+        int dn = (int)sys4(SYS_openat, (u64)AT_FDCWD, (u64)devnull, O_WRONLY, 0);
+        if (dn >= 0) {
+            if (dn != 2) {
+                sys3(SYS_dup3, (u64)dn, 2, 0);
+                sys1(SYS_close, (u64)dn);
+            }
+        }
+        const char *argv[3];
+        argv[0] = "/system/bin/dumpsys";
+        argv[1] = "input";
+        argv[2] = 0;
+        const char *envp[1];
+        envp[0] = 0;
+        sys3(SYS_execve, (u64)argv[0], (u64)argv, (u64)envp);
+        sys1(SYS_exit, 127);
+    }
+
+    sys1(SYS_close, (u64)pfd[1]);
+
+    int mapper_rot = -1;
+    int ctrl_rot = -1;
+    int ptr_disp = -1;
+    int in_tv_mouse = 0;
+    int in_cursor_mapper = 0;
+    int in_mouse_ctrls = 0;
+    int in_target_vp = 0;
+
+    char chunk[2048];
+    char line[512];
+    int llen = 0;
+    s64 deadline = now_ms() + 600;
+    int timed_out = 0;
+
+    for (;;) {
+        s64 rem = deadline - now_ms();
+        if (rem <= 0) {
+            timed_out = 1;
+            break;
+        }
+        struct pollfd pp;
+        pp.fd = pfd[0];
+        pp.events = POLLIN;
+        pp.revents = 0;
+        struct timespec ts;
+        ts.tv_sec = rem / 1000;
+        ts.tv_nsec = (rem % 1000) * 1000000LL;
+        s64 pr = sys5(SYS_ppoll, (u64)&pp, 1, (u64)&ts, 0, 8);
+        if (pr == -4) continue; /* EINTR */
+        if (pr <= 0) {
+            if (pr == 0) timed_out = 1;
+            break;
+        }
+        s64 n = sys3(SYS_read, (u64)pfd[0], (u64)chunk, sizeof(chunk));
+        if (n <= 0) break;
+
+        for (s64 i = 0; i < n; i++) {
+            char ch = chunk[i];
+            if (ch == '\r') continue;
+            if (ch != '\n') {
+                if (llen < (int)sizeof(line) - 1) line[llen++] = ch;
+                continue;
+            }
+            line[llen] = 0;
+            llen = 0;
+
+            /* Once both values are captured, just finish draining the pipe cleanly */
+            if (mapper_rot >= 0 && ctrl_rot >= 0) continue;
+
+            if (str_starts_with(line, "  Device ")) {
+                in_tv_mouse = str_contains(line, ": TV Virtual Mouse");
+                in_cursor_mapper = 0;
+            } else if (in_tv_mouse) {
+                if (str_contains(line, "Cursor Input Mapper:")) {
+                    in_cursor_mapper = 1;
+                } else if (str_contains(line, "Input Mapper:")) {
+                    in_cursor_mapper = 0;
+                } else if (in_cursor_mapper && mapper_rot < 0) {
+                    const char *op = str_find(line, "Orientation: Rotation");
+                    if (op) {
+                        if (str_contains(op, "Rotation270"))      mapper_rot = 3;
+                        else if (str_contains(op, "Rotation180")) mapper_rot = 2;
+                        else if (str_contains(op, "Rotation90"))  mapper_rot = 1;
+                        else if (str_contains(op, "Rotation0"))   mapper_rot = 0;
+                    }
+                }
+            }
+
+            if (str_contains(line, "MousePointerControllers:")) {
+                in_mouse_ctrls = 1;
+                in_tv_mouse = 0;
+                in_cursor_mapper = 0;
+                in_target_vp = 0;
+            } else if (in_mouse_ctrls) {
+                if (str_contains(line, "TouchPointerControllers:") ||
+                    str_contains(line, "Input Processor State:")) {
+                    in_mouse_ctrls = 0;
+                    in_target_vp = 0;
+                } else if (ptr_disp < 0) {
+                    const char *dp = str_find(line, "Pointer Display ID:");
+                    if (dp) parse_int(dp + 19, &ptr_disp);
+                } else if (ctrl_rot < 0) {
+                    const char *vp = str_find(line, "DisplayViewport[id=");
+                    if (vp) {
+                        int vpid = -1;
+                        in_target_vp = (parse_int(vp + 19, &vpid) && vpid == ptr_disp);
+                    } else if (in_target_vp) {
+                        const char *tp = str_find(line, "Transform (");
+                        if (tp) {
+                            if (str_contains(tp, "ROT_270"))      ctrl_rot = 3;
+                            else if (str_contains(tp, "ROT_180")) ctrl_rot = 2;
+                            else if (str_contains(tp, "ROT_90"))  ctrl_rot = 1;
+                            else if (str_contains(tp, "ROT_0"))   ctrl_rot = 0;
+                        } else if (str_contains(line, "Spot Controllers:") ||
+                                   str_contains(line, "Cursor Controller:")) {
+                            in_target_vp = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    sys1(SYS_close, (u64)pfd[0]);
+    if (timed_out) sys2(SYS_kill, (u64)pid, SIGKILL);
+    sys4(SYS_wait4, (u64)pid, 0, 0, 0);
+
+    *out_mapper = mapper_rot;
+    *out_ctrl = ctrl_rot;
+    *out_disp = ptr_disp;
+    if (mapper_rot >= 0 && ctrl_rot >= 0) {
+        return (mapper_rot - ctrl_rot) & 3;
+    }
+    return -1;
+}
+
+static int detect_cursor_inv_rot(void) {
+    int m = -1, c = -1, d = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int inv = query_cursor_inv_rot(&m, &c, &d);
+        if (inv >= 0) {
+            write_mouse_state(m, c, d, inv);
+            return inv;
+        }
+        sleep_ms(80);
+    }
+    write_mouse_state(m, c, d, 0);
+    return 0;
 }
 
 static int create_uinput_mouse(void) {
@@ -390,11 +628,13 @@ static void exit_spa_mode(int rfd, int *sfd, int *spa_on) {
     *spa_on = 0;
 }
 
-static void enter_mouse_mode(int rfd, int *ufd, int *mouse_on) {
+static void enter_mouse_mode(int rfd, int *ufd, int *mouse_on, int *inv_rot) {
     if (*mouse_on) return;
     int fd = create_uinput_mouse();
     if (fd < 0) return;
     sys3(SYS_ioctl, (u64)rfd, EVIOCGRAB, 1);
+    sleep_ms(30);
+    *inv_rot = detect_cursor_inv_rot();
     *ufd = fd;
     *mouse_on = 1;
 }
@@ -530,6 +770,7 @@ void _start(void) {
 
         int ufd = -1;
         int mouse_on = 0;
+        int inv_rot = 0;
         int sfd = -1;
         int spa_on = 0;
 
@@ -625,7 +866,7 @@ void _start(void) {
                             exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
                         } else {
                             if (spa_on) exit_spa_mode(rfd, &sfd, &spa_on);
-                            enter_mouse_mode(rfd, &ufd, &mouse_on);
+                            enter_mouse_mode(rfd, &ufd, &mouse_on, &inv_rot);
                         }
                         continue;
                     }
@@ -641,7 +882,7 @@ void _start(void) {
                                 exit_mouse_mode(rfd, &ufd, &mouse_on, 0);
                             } else {
                                 if (spa_on) exit_spa_mode(rfd, &sfd, &spa_on);
-                                enter_mouse_mode(rfd, &ufd, &mouse_on);
+                                enter_mouse_mode(rfd, &ufd, &mouse_on, &inv_rot);
                             }
                             continue;
                         }
@@ -715,7 +956,7 @@ void _start(void) {
                             /* Gentle precision nudge on initial tap (Android scales REL units on 4K 640dpi) */
                             int dx = (dir_right - dir_left) * 3;
                             int dy = (dir_down - dir_up) * 3;
-                            emit_move(ufd, dx, dy);
+                            emit_move(ufd, dx, dy, inv_rot);
                             s64 t = now_ms();
                             if (!was_moving) hold_start_ms = t;
                             last_tick_ms = t + 110; /* short pause after tap before continuous glide starts */
@@ -776,7 +1017,7 @@ void _start(void) {
                     }
                     int dx = (dir_right - dir_left) * speed;
                     int dy = (dir_down - dir_up) * speed;
-                    emit_move(ufd, dx, dy);
+                    emit_move(ufd, dx, dy, inv_rot);
                     last_tick_ms = t;
                 }
                 if ((scroll_up || scroll_down) && (t - last_scroll_ms >= 90)) {

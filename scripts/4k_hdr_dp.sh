@@ -71,10 +71,26 @@ fi
 if [ -x /data/local/tmp/auto_hdr ]; then
     /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
 fi
+# Pre-unlock 10-bit BPC on VIA Labs VL605 (EDID Byte 20=8bpc) BEFORE Set4KHDR switches 1080p -> 4K@59.94Hz
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+fi
 HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
+
+# If VL605 booted directly into 4K 8-bit without a mode change, trigger a 1-time 10-bit mode bounce behind mute=1
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && \
+   [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ]; then
+    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    if dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605"; then
+        app_process /system/bin Set4KHDR --bounce-10b >>/data/local/tmp/set4k.log 2>&1
+        sleep 0.4
+    fi
+fi
 
 wm size 2160x3840 -d 0
 wm density 640 -d 0

@@ -53,6 +53,27 @@ public class Set4KHDR {
         return new int[]{};                    // SDR-only TV (1080p/4K non-HDR -> automatic HDR->SDR tone-mapping!)
     }
 
+    static int findAltModeId(Object dynInfo, int excludeId) {
+        try {
+            Field modesField = dynInfo.getClass().getDeclaredField("supportedDisplayModes");
+            Object[] modes = (Object[]) modesField.get(dynInfo);
+            if (modes == null || modes.length < 2) return -1;
+            int fallback = -1;
+            for (Object m : modes) {
+                Class<?> mc = m.getClass();
+                int id = mc.getDeclaredField("id").getInt(m);
+                if (id == excludeId) continue;
+                int w = mc.getDeclaredField("width").getInt(m);
+                int h = mc.getDeclaredField("height").getInt(m);
+                if (fallback < 0) fallback = id;
+                if (w == 3840 && h == 2160) return id; // Prefer 4K@60Hz <-> 4K@59.94Hz seamless bounce
+            }
+            return fallback;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     static int findBestModeId(Object dynInfo) {
         try {
             Field modesField = dynInfo.getClass().getDeclaredField("supportedDisplayModes");
@@ -248,6 +269,46 @@ public class Set4KHDR {
             Method setSpecs = sc.getDeclaredMethod("setDesiredDisplayModeSpecs", ibinderCls, Array.newInstance(specsCls, 0).getClass());
             Method overrideHdr = dc.getDeclaredMethod("overrideHdrTypes", ibinderCls, int[].class);
             Method getDynInfo = sc.getDeclaredMethod("getDynamicDisplayInfo", long.class);
+
+            if (args != null && args.length >= 1 && "--bounce-10b".equals(args[0])) {
+                Field defaultModeField = specsCls.getDeclaredField("defaultMode");
+                Field tokenField = specsCls.getDeclaredField("displayToken");
+                Field allowGroupField = specsCls.getDeclaredField("allowGroupSwitching");
+                for (long id : ids) {
+                    if (id != INTERNAL_ID) {
+                        Object token = getToken.invoke(null, id);
+                        Object dynInfo = getDynInfo.invoke(null, id);
+                        int targetMode = (dynInfo != null) ? findBestModeId(dynInfo) : 0;
+                        int altMode = (dynInfo != null) ? findAltModeId(dynInfo, targetMode) : -1;
+                        if (altMode >= 0) {
+                            Object specs = getSpecs.invoke(null, token);
+                            Object specsArray = Array.newInstance(specsCls, 1);
+                            defaultModeField.setInt(specs, altMode);
+                            tokenField.set(specs, token);
+                            allowGroupField.setBoolean(specs, true);
+                            Array.set(specsArray, 0, specs);
+                            Object r1 = setSpecs.invoke(null, token, specsArray);
+                            System.out.println("bounce-10b step1 (mode " + altMode + ") result: " + r1);
+                            Thread.sleep(350);
+                            specs = getSpecs.invoke(null, token);
+                            defaultModeField.setInt(specs, targetMode);
+                            tokenField.set(specs, token);
+                            allowGroupField.setBoolean(specs, true);
+                            Array.set(specsArray, 0, specs);
+                            setSpecs.invoke(null, token, specsArray);
+                            Thread.sleep(150);
+                            specs = getSpecs.invoke(null, token);
+                            defaultModeField.setInt(specs, targetMode);
+                            tokenField.set(specs, token);
+                            allowGroupField.setBoolean(specs, false);
+                            Array.set(specsArray, 0, specs);
+                            Object r2 = setSpecs.invoke(null, token, specsArray);
+                            System.out.println("bounce-10b step2 (mode " + targetMode + ") result: " + r2);
+                        }
+                    }
+                }
+                return;
+            }
 
             int edidHdrMask = readEdidHdrMask();
             int[] hdrTypes = hdrTypesForMask(edidHdrMask);

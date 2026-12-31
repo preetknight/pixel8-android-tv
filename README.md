@@ -6,9 +6,9 @@
 
 Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3, Android 17 `CP4A.261205.008.B2` / Kernel `6.1.172`)** into a flagship **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 + Native HLG Android TV box**—complete with:
 - **Native 4K 60 FPS "Google Pixel TV" boot & HDMI hotplug animation** + **48 kHz stereo cinema whoosh & deep sub-bass boom startup chime**
-- **System-wide Apple TV / Google TV Center Zoom + Crossfade app transitions** (zero sideways phone slides)
-- **Dual DP 1.4a InfoFrame SDP v1.3 kernel modules + Tensor G3 `DQE1` 60 FPS Cinema Fade curtains** (zero burned-screen splash, zero HDMI resync, automatic 4K HDR / Full HD SDR TV EDID detection)
-- **Google TV Streamer Voice Remote** with **100% offline BLE TV IR setup**, **8 KB kernel virtual mouse + YouTube/Netflix shortcuts + physical Find My Remote side button**, and **automatic Android 17 Settings Compose D-Pad scroll fix**
+- **System-wide Apple TV / Google TV Pure Crossfade app transitions** (zero sideways phone slides, zero Tensor G3 4K AFBC scaling line glitches)
+- **Universal DP 1.4a InfoFrame kernel modules + Tensor G3 `DQE1` 60 FPS Cinema Fade curtains** (auto-detects **VIA Labs `VL605`** for native 10-bit Full Range `0–1023` + 1:1 linear SDR `DEGAMMA` LUT & **CS5563 / TMDS** bridges for calibrated Limited Range, automatic 4K HDR / Full HD SDR TV EDID detection)
+- **Google TV Streamer Voice Remote** with **100% offline BLE TV IR setup**, **14 KB self-calibrating kernel virtual mouse + YouTube/Netflix shortcuts + physical Find My Remote side button**, and **automatic Android 17 Settings Compose D-Pad scroll fix**
 - **True 55–60% `max77759` hardware bypass charging**, **USB-C sink-only Deep Sleep overnight fix**, and a **3-layer permanent A/B OS OTA blocker**
 
 ---
@@ -76,9 +76,11 @@ Built from scratch to bypass stock Pixel 8 external DisplayPort limits (`1080p` 
 
 Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matching Tensor G3 `6.1.172-android14-11-g685790ab5382-ab16614533`, kCFI hashes, and `__versions` CRCs) directly drive DisplayPort MMIO (`0x110f5000`), `DECON1` (`0x19471000`), and `DQE1` (`0x194E0000`):
 
-- **Universal DP 1.4a InfoFrame Engine (8-bit TMDS & 10-bit HDMI 2.1 FRL):**
-  - Uses Tensor G3's VESA DP 1.4a standard General InfoFrame (`0x5D84..0x5DA8`, `HB=0x4c1d8700`, `PB=0x6ea62d00`, `bit 6`) for full **26-byte CTA-861.3 DRM** (`EOTF=2` HDR10 PQ with live per-movie `w1..w6` primaries/nits/`MaxCLL`/`MaxFALL`, `EOTF=3` HLG, and explicit `EOTF=0` SDR exit — kept enabled so HDMI 2.1 FRL bridges cleanly overwrite slot 1 back to SDR).
-  - Drives Tensor G3's native AVI engine (`0x5C40`, `bit 2`) with universal standard `PB1-first` `BT.2020 RGB Q=1 Limited` in HDR10/HLG and `BT.709 RGB Q=1 Limited` in SDR across both 8-bit TMDS and 10-bit FRL bridges.
+- **Universal DP 1.4a InfoFrame Engine (8-bit TMDS & 10-bit HDMI 2.1 FRL — `VIA Labs VL605` & `CS5563`):**
+  - Auto-detects **VIA Labs `VL605`** (`DPCD 0x0500 OUI == 00:1F:F2`) vs **`CS5563` / HDMI 2.0 TMDS** bridges in `<1 ms` via `dp_dpcd_read_for_hdcp22`:
+    - On **`VL605`** (e.g. **Cable Matters 48Gbps 140W USB-C to HDMI 2.1 Adapter**): automatically unlocks **hardware 10-bit RGB + HDMI 2.1 FRL (`RGB 10B 4L8`)** by overriding VL605's 8-bit Base EDID Byte 20 (`dp_drvdata->connector.display_info.bpc` `8 → 12`, `max_bpc = 10`, with automatic `--bounce-10b` behind the pure-black boot/hotplug splash curtain), outputs **native Full Range `0–1023`** (`DQE1 GAMMA_MATRIX OFF`, `AVI Q=2 Full`: `0x08` SDR / `0x68` BT.2020 HDR10 & HLG) for 1,024 untouched 10-bit steps per channel, and replaces Android's lifted phone `sRGB → 2.2` `DEGAMMA` Y-table (`0x1848..0x1888`) with an exact **1:1 linear identity LUT (`y = 4x`, keeping `DEGAMMA_CON=1` & `REGAMMA_CON=1` intact)** for zero near-black grey lift and zero rainbow glitches.
+    - On **`CS5563` / HDMI 2.0 TMDS** bridges: drives universal `PB1-first` `BT.2020 RGB Q=1 Limited` (HDR10/HLG) & `BT.709 RGB Q=1 Limited` (SDR) paired with Tensor G3 `DQE1 GAMMA_MATRIX` Limited Range calibration.
+  - Uses Tensor G3's VESA DP 1.4a standard General InfoFrame (`0x5D84..0x5DA8`, `HB=0x4c1d8700`, `PB=0x6ea62d00`, `bit 6`) for full **26-byte CTA-861.3 DRM** (`EOTF=2` HDR10 PQ with live per-movie `w1..w6` primaries/nits/`MaxCLL`/`MaxFALL`, `EOTF=3` HLG, and explicit `EOTF=0` SDR exit).
   - Transmits genuine **SPD InfoFrame (`0x83`)**: Vendor `"Google"`, Product `"Google Pixel TV"`, `SDI = 0x01` (Digital STB).
 - **Tensor G3 `DQE1 GAMMA_MATRIX` Hardware Limited-Range & 60 FPS Cinema Fade:**
   - Unified 10-bit internal `DQE1` SMPTE Limited calibration across **both** 8-bit (`16–235`) and 10-bit (`64–940`): `k=0x6DF, o=0x3F` (8b) / `k=0x6DA, o=0x40` (10b, zero PQ near-black crush) in HDR10/HLG (`DEGAMMA=0`) and `k=0x72E, o=0x1B` in SDR (`DEGAMMA=1`), matching LG OLED `Video Range = Auto` (`Q=1 Limited`) with dead-OFF `0.000-nit` OLED letterbox bars, zero grey shade, and accurate reds.
@@ -122,10 +124,9 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 
 ### 4. App Switching & UI Animations (`apps/tv_anim_overlay/`)
 
-- **System-Wide Apple TV / Google TV Zoom + Fade RRO (`/product/overlay/PixelTVAnimationsOverlay.apk`):**
-  - Static high-priority (`priority=9999`, `targetPackage="android"`) Runtime Resource Overlay mapping all **16/16** `framework-res.apk` window transitions via `idmap2`:
-    - `task_open_*`, `task_close_*`, `wallpaper_open_*`, `wallpaper_close_*`: Replaces phone's sideways `105%p` right-edge slide & rounded-corner clipping with smooth center zoom (`93% → 100%` open / `100% → 93%` close) + crisp crossfade (`280 ms`, `@android:interpolator/fast_out_extra_slow_in`) while background apps softly recede (`100% ↔ 96%`).
-    - `activity_open_*`, `activity_close_*`, `task_fragment_open_*`, `task_fragment_close_*`: Replaces phone's `96dp` horizontal slide with snappy `95% → 100%` (`240 ms`) center zoom + crossfade across all apps (Glass Launcher, Nuvio, TizenTube, Stremio, Settings, etc.).
+- **System-Wide Apple TV / Google TV Pure Crossfade RRO (`/product/overlay/PixelTVAnimationsOverlay.apk`):**
+  - Static high-priority (`priority=9999`, `targetPackage="android"`) Runtime Resource Overlay mapping all **16/16** `framework-res.apk` window transitions (`task_*`, `activity_*`, `task_fragment_*`, `wallpaper_*`) via `idmap2`:
+    - Replaces phone's sideways slides and fractional `<scale>` zooms with pure silky-smooth **1:1 native 4K `<alpha>` crossfades** (`190 ms` enter / `170 ms` exit), keeping every 4K AFBC layer on exact `3840×2160` scanout and eliminating Tensor G3 Exynos `DPP` fractional AFBC scaler line glitches during app/screensaver transitions.
 
 ---
 
@@ -142,9 +143,9 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 - **Google TV Streamer Voice Remote (`18d1:9451`) + Clean Keylayouts (`magisk/dp_hdr10/system/usr/keylayout/`):**
   - `Vendor_18d1_Product_9451.kl`: Unmaps `Star (MACRO_1)`, `YouTube`, and `Netflix` from Android so shortcut keys never leak into foreground apps while keeping `WAKE` on navigation keys.
   - `gpio_keys.kl`: Keeps Pixel 8 Power button stock while unmapping physical side Volume Up/Down so pressing the side button never alters Android system volume or shows an on-screen slider.
-- **Freestanding 8 KB Kernel Virtual Mouse & Shortcuts (`remote/tv_mouse/tv_mouse.c` → `/data/adb/kiosk/tv_mouse`):**
+- **Freestanding 14 KB Self-Calibrating Kernel Virtual Mouse & Shortcuts (`remote/tv_mouse/tv_mouse.c` → `/data/adb/kiosk/tv_mouse`):**
   - **Star (`★`)** *(or double-press Mute)*: Toggle native 60 FPS `/dev/uinput` Virtual Mouse ON/OFF (zero overlays / zero Accessibility / never blocked by Android Tapjacking on APK Install or Permission dialogs).
-  - **Android 17 `CP4A` 90° Pointer Axis Fix (`emit_move`):** Compensates for Android 17 `CP4A` `CursorInputMapper`'s `Rotation270` delta rotation on rotated `displayId=0` (`user_rotation=1`) so D-Pad Up/Down/Left/Right move the 4K TV cursor in exact 1:1 directions.
+  - **Permanent Live Self-Calibrating Pointer Rotation (`detect_cursor_inv_rot`):** On every Mouse Mode entry, inspects live `/system/bin/dumpsys input` via freestanding `pipe2`/`clone`/`execve`/`ppoll`, reads both `CursorInputMapper` `Orientation` (`m`) and `PointerController` `DisplayViewport` `Transform` (`c`), and computes the exact inverse `inv = (m - c) & 3` (verified against both boot-stale `ROT_0` and synced `ROT_270` Display 0 states) so D-Pad Up/Down/Left/Right **always** move the 4K TV cursor in exact 1:1 directions across reboots, rotations, and hotplugs.
   - **Normal Mode Shortcuts:** YouTube button → **TizenTube Cobalt**; Netflix button → **Nuvio**.
   - **Mouse Mode:** D-Pad = precision tap + accelerated 60 FPS glide, OK = Left Click / hold-drag, Back = Right Click (Back), YouTube/Netflix = Scroll Wheel Up/Down, Home = auto-exit mouse & return Home.
   - **Physical Find My Remote Button:** Pixel 8 physical **Volume Up** rings the Google TV Remote BLE buzzer (`18030001`, 30 s) even while asleep; **Volume Down** (or any remote button) stops ringing immediately. Also supported via LAN web trigger (`:8765`) & `apps/find_tv_remote/`.
@@ -188,7 +189,9 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 - **Phone:** Rooted **Google Pixel 8 (`shiba`, Tensor G3)** with Magisk (`31.1+`).
 - **Cable:** Direct **4-lane USB-C to HDMI** adapter with PD pass-through:
   - *18 Gbps HDMI 2.0 (`dp_bpc=8`, auto-detected):* e.g. **Anker Nano USB-C to HDMI 140W PD (`A87E0`)** → `4K 59.94Hz RGB 8B TM` (17.82 Gbps full RGB 4:4:4 + dynamic BT.2020 HDR10/HLG).
-  - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`, auto-detected):* e.g. **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** → true **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4).
+  - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`, auto-detected):*
+    - **Recommended (100% Stock Adapter FW + Native 10-bit Full Range `0–1023`):** **Cable Matters 48Gbps USB-C to HDMI 2.1 Adapter with 140W PD (`VIA Labs VL605`)** + certified Ultra High Speed / Ultra96 HDMI 2.1 cable → automatic **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4 Full Range `0–1023`, 1,024 steps/channel, USB-IF certified 140W PD 3.1 EPR, zero adapter firmware modification required).
+    - **Alternative (Custom Patched Built-In Cable):** **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** → true **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4 Limited Range `64–940`).
     - **Custom `CS5563` HDMI 2.1 FRL + Universal TMDS Firmware Fix (`tools/cs5563_frl_fix/`):** Stock Hagibis `CS5563` firmware (`V20.00.41.01`) freezes dynamic HDR10/AVI InfoFrame updates once in steady-state FRL (`state 23`) and overflows its AXI packet counter after 6 toggles. Our open-source RV32IMC patcher (`patch_cs5563.py`) + macOS/Linux USB flasher (`flash_cs5563.py`, no Windows required; never touches the permanent `VID 1F29` Stage-1 recovery bootloader) builds **`V20.00.41.05`** from your own stock Hagibis `.bin` to enable unlimited atomic HDR10/HLG/SDR switching, auto-detecting universal `PB1-first` + `Ver/Len` `DP AVI` forwarding in **both** HDMI 2.1 FRL (4K OLED) and HDMI 1.4/2.0 TMDS (1080p / 4K LED TVs), FRL SPD (`0x83`) forwarding into AXI ch0 Slot 2, and safe `4L6 → 4L8` (32 Gbps) link margin on `>= 32 Gbps` TVs while keeping Mac/other hosts 100% stock.
     - Manual bit-depth override anytime: `echo 8 > /data/local/tmp/.dp_bpc` or `echo 10 > /data/local/tmp/.dp_bpc` (remove file for automatic detection).
 - **Power:** Use a **30W–60W+ USB-C PD wall charger** with a quality USB-C cable into the adapter's PD port.

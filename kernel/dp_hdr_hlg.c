@@ -8,6 +8,7 @@ extern int _printk(const char *fmt, ...);
 extern void *ioremap_prot(u64 phys_addr, u64 size, u64 prot);
 extern void iounmap(void *io_addr);
 extern void usleep_range_state(u64 min, u64 max, u32 state);
+extern int dp_dpcd_read_for_hdcp22(u32 address, u32 length, u8 *data);
 extern const int param_ops_uint;
 
 struct this_module_stub {
@@ -21,9 +22,6 @@ struct this_module_stub {
 };
 extern struct this_module_stub __this_module;
 
-/* mute=1: VSYNC-locked pure 0-nit OLED black curtain while TV enters HLG
- * fade=1: silky 16-frame 60fps smoothstep hardware fade-in from pure black
- */
 static u32 mute = 0;
 static u32 fade = 0;
 
@@ -67,6 +65,15 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
+static inline u32 detect_vl605(void) {
+    u8 oui[3] = { 0U, 0U, 0U };
+    if (dp_dpcd_read_for_hdcp22(0x0500U, 3U, oui) == 0 &&
+        oui[0] == 0x00U && oui[1] == 0x1FU && oui[2] == 0xF2U) {
+        return 1U;
+    }
+    return 0U;
+}
+
 static inline void write_dqe1_gm(volatile u8 *decon1, volatile u8 *dqe1, u32 kv, u32 ov) {
     u32 ov0 = (ov << 16) | ov;
     writel_raw(kv,  dqe1 + 0x1404);
@@ -85,34 +92,37 @@ static inline void write_dqe1_off(volatile u8 *decon1, volatile u8 *dqe1) {
     writel_raw(readl_raw(decon1 + 0x050) | 0x81000000U, decon1 + 0x050);
 }
 
-static inline void apply_dqe1_limited(u32 dp_ctrl) {
+static inline void apply_dqe1_hdr(u32 dp_ctrl, u32 full_range) {
     static const u32 fade_in_lut[9] = { 10U, 30U, 66U, 114U, 166U, 210U, 240U, 253U, 256U };
     volatile u8 *decon1 = (volatile u8 *)ioremap_prot(0x19471000UL, 0x1000UL, 0x0068000000000f13UL);
     volatile u8 *dqe1   = (volatile u8 *)ioremap_prot(0x194E0000UL, 0x4000UL, 0x0068000000000f13UL);
     if (decon1 && dqe1 && (readl_raw(decon1 + 0x200) & 0x2000U)) {
-        /* Tensor G3 DQE1 GAMMA_MATRIX (10-bit internal):
-         *   8-bit DP (bpc=1): K=1759 (0x6DF), O=63 (0x3F) -> exact 16..235 Limited
-         *  10-bit DP (bpc=2): K=1754 (0x6DA), O=64 (0x40) -> exact 64..940 Limited (zero near-black crush!)
-         */
         u32 is10   = (((dp_ctrl >> 4) & 0x7U) == 2U);
         u32 cur_en = readl_raw(dqe1 + 0x1400);
         u32 cur_k  = readl_raw(dqe1 + 0x1404) & 0xFFFFU;
-        u32 k_full = is10 ? 0x000006DAU : 0x000006DFU;
-        u32 o_full = is10 ? 0x00000040U : 0x0000003FU;
+        u32 k_full = full_range ? 0x00000800U : (is10 ? 0x000006DAU : 0x000006DFU);
+        u32 o_full = full_range ? 0x00000000U : (is10 ? 0x00000040U : 0x0000003FU);
 
         if (mute == 0U && fade && cur_en == 1U && cur_k == 0U) {
             for (u32 i = 0; i < 9U; i++) {
                 if (!(readl_raw(decon1 + 0x200) & 0x2000U)) break;
-                u32 kv = (k_full * fade_in_lut[i] + 128U) >> 8;
-                write_dqe1_gm(decon1, dqe1, kv, o_full);
+                if (full_range && i == 8U) {
+                    write_dqe1_off(decon1, dqe1);
+                } else {
+                    u32 kv = (k_full * fade_in_lut[i] + 128U) >> 8;
+                    write_dqe1_gm(decon1, dqe1, kv, o_full);
+                }
                 if (i < 8U) usleep_range_state(16000UL, 16800UL, 2U);
             }
+        } else if (mute) {
+            if (cur_en != 1U || cur_k != 0U || readl_raw(dqe1 + 0x1418) != 0U)
+                write_dqe1_gm(decon1, dqe1, 0U, 0U);
+        } else if (full_range) {
+            if (cur_en != 0U) write_dqe1_off(decon1, dqe1);
         } else {
-            u32 kv  = mute ? 0U : k_full;
-            u32 ov  = mute ? 0U : o_full;
-            u32 ov0 = (ov << 16) | ov;
-            if (cur_en != 1U || readl_raw(dqe1 + 0x1404) != kv || readl_raw(dqe1 + 0x1418) != ov0) {
-                write_dqe1_gm(decon1, dqe1, kv, ov);
+            u32 ov0 = (o_full << 16) | o_full;
+            if (cur_en != 1U || readl_raw(dqe1 + 0x1404) != k_full || readl_raw(dqe1 + 0x1418) != ov0) {
+                write_dqe1_gm(decon1, dqe1, k_full, o_full);
             }
         }
     }
@@ -127,6 +137,7 @@ __asm__(
 );
 __attribute__((section(".text.init_fn")))
 int init_module(void) {
+    u32 is_vl605 = detect_vl605();
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
@@ -149,7 +160,8 @@ int init_module(void) {
     writel_raw(1U, base + 0xc00);
     writel_raw(0U, base + 0xc0c);
 
-    // 3. Universal Native AVI InfoFrame (0x5C40, bit 2): PB1=0x12 (RGB), PB2=0xE8 (C=3 Extended, 16:9), PB3=0x64 (EC=6 BT.2020 + Q=1 Limited)
+    // 3. Universal Native AVI InfoFrame (0x5C40, bit 2): PB1=0x12 (RGB), PB2=0xE8 (C=3 Extended, 16:9),
+    //    PB3=0x68 (EC=6 BT.2020 + Q=2 Full) on VIA VL605, PB3=0x64 (EC=6 BT.2020 + Q=1 Limited) on CS5563 / TMDS bridges.
     u32 orig_avi  = readl_raw(base + 0xc40);
     u32 orig_avi4 = readl_raw(base + 0xc44);
     u32 pb1, vic;
@@ -162,13 +174,13 @@ int init_module(void) {
     }
     if (pb1 != 0x12U) pb1 = 0x12U;
     if (!vic || vic > 127U) vic = 0x61U;
-    writel_raw(pb1 | (0xe8U << 8) | (0x64U << 16) | (vic << 24), base + 0xc40);
+    u32 pb3 = is_vl605 ? 0x68U : 0x64U;
+    writel_raw(pb1 | (0xe8U << 8) | (pb3 << 16) | (vic << 24), base + 0xc40);
     writel_raw(0U, base + 0xc44);
     writel_raw(0U, base + 0xc48);
     writel_raw(0U, base + 0xc4c);
 
-    // 4. VESA DP 1.4a standard CTA-861.3 Static HLG InfoFrame via General InfoFrame 0x5D84..0x5DA8 (bit 6):
-    //    HB=0x4c1d8700, PB=0x6ea62d00, DB0=Ver(1), DB1=Len(26), DB2=EOTF(3 HLG), DB3=Type1(0)
+    // 4. VESA DP 1.4a standard CTA-861.3 Static HLG InfoFrame via General InfoFrame 0x5D84..0x5DA8 (bit 6)
     u32 cur_5c08 = readl_raw(base + 0xc08);
     int hdr_changed = ((cur_5c08 & 0x40U) == 0U) || ((cur_5c08 & 0x30U) != 0U) ||
                       (readl_raw(base + 0xd84) != 0x4c1d8700U) || (readl_raw(base + 0xd88) != 0x6ea62d00U) ||
@@ -190,11 +202,12 @@ int init_module(void) {
     writel_raw(readl_raw(base + 0xc04) | upd, base + 0xc04);
     writel_raw((cur_5c08 & ~0x30U) | 0x45U, base + 0xc08);
 
-    // 5. Program Tensor G3 DQE1 GAMMA_MATRIX (after InfoFrames so fade-in starts on already-settled HLG InfoFrames!)
-    apply_dqe1_limited(dp_ctrl);
+    // 5. Program Tensor G3 DQE1 GAMMA_MATRIX (Full Range OFF on VL605, Limited ON on CS5563/TMDS)
+    apply_dqe1_hdr(dp_ctrl, is_vl605);
 
     _printk("dp_hdr_hlg: 0x5d84 DP1.4a HLG (%s) mute=%u fade=%u chg=%d avi=%08x/%08x 5c08=%08x\n",
-            is10 ? "10b-Lim" : "8b-Lim", mute, fade, hdr_changed,
+            is_vl605 ? (is10 ? "10b-Full-VL605" : "8b-Full-VL605") : (is10 ? "10b-Lim" : "8b-Lim"),
+            mute, fade, hdr_changed,
             readl_raw(base + 0xc40), readl_raw(base + 0xc44), readl_raw(base + 0xc08));
 
     iounmap((void *)base);
@@ -228,6 +241,7 @@ static const struct modversion_info versions[] = {
     { 0xedc03953UL, "iounmap" },
     { 0xc3055d20UL, "usleep_range_state" },
     { 0x7d68eebbUL, "param_ops_uint" },
+    { 0xa0ff7e74UL, "dp_dpcd_read_for_hdcp22" },
 };
 
 __attribute__((section(".gnu.linkonce.this_module"), used, aligned(64)))
