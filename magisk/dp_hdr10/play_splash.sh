@@ -51,11 +51,27 @@ if [ "$MODE" = "--hotplug" ]; then
         cmd window dismiss-keyguard 2>/dev/null
     fi
 
+    # Pause any active movie/media & return cleanly to Home behind the black curtain so:
+    # 1. Zero background movie/video audio bleeds over the Pixel TV startup chime
+    # 2. Any active HDR10/HLG video SurfaceView tears down -> SurfaceFlinger exits BT2100_PQ/HLG
+    #    to ColorMode::SRGB (7) BEFORE the SDR Pixel TV bootanimation renders!
+    input keyevent 127 2>/dev/null
+    input keyevent 3 2>/dev/null
+    am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1
+
     # Wait up to 6s for Keep4KHDR to finish EDID HDR + HDMI audio + 4K@59.94Hz mode lock
     for _w in $(seq 1 30); do
         dp_up || exit 0
         [ -f /dev/dp_mode_ready ] && break
         sleep 0.2
+    done
+    dp_up || exit 0
+
+    # Wait up to 1.8s for any torn-down HDR player SurfaceView to release BT2100_PQ/HLG colorMode
+    for _c in $(seq 1 12); do
+        dp_up || exit 0
+        dumpsys SurfaceFlinger 2>/dev/null | awk '/Display [0-9]+ color modes:/{ext=($2 != "4619827078044484352")} ext && /Current color mode:/{print; exit}' | grep -q "BT2100" || break
+        sleep 0.15
     done
     dp_up || exit 0
 
@@ -78,6 +94,7 @@ if [ "$MODE" = "--hotplug" ]; then
     # Pre-send DP 1.4a SDP v1.3 BT.709 AVI + SPD + SDR DRM InfoFrames BEHIND black curtain (mute=1)
     # so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE handshake (zero re-blank when mute=0 lifts!)
     # Also unlocks 10-bit FRL on VIA Labs VL605 (EDID Byte 20=8bpc) behind the curtain if still in 8-bit!
+    echo sdr > /data/local/tmp/.hdr_state 2>/dev/null
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
        dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605"; then

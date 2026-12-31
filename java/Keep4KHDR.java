@@ -280,8 +280,14 @@ public class Keep4KHDR implements Runnable {
                     audioRecheckTicks = 0;
                     deleteFile("/dev/dp_mode_ready");
                     disconnectedTicks++;
-                    if (disconnectedTicks >= 2) {
+                    if (disconnectedTicks == 2) {
                         wasDisconnected = true; // Debounced (>= 1.0s) real disconnect
+                        // Immediately pause any playing movie/media when TV turns off (saves position & stops background audio/HDR stream)
+                        try {
+                            new ProcessBuilder("/system/bin/input", "keyevent", "127").start();
+                        } catch (Throwable ignored) {}
+                    } else if (disconnectedTicks > 2) {
+                        wasDisconnected = true;
                     }
                     // Safety: immediately wake internal phone OLED if HDMI is unplugged
                     if (lastInternalPower != 2) {
