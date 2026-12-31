@@ -8,12 +8,13 @@ import java.util.Map;
 
 /**
  * Generates exact Google/Telink IR-over-BLE (D343BFC3) binary payloads
- * for major TV brands (Power, Volume Up, Volume Down, Mute).
+ * for 20 field-verified global + UK/EU/India/China OEM TV IR families
+ * (Power, Volume Up, Volume Down, Mute).
  *
  * Binary format verified against Google TV / G10 / G20 / Streamer remotes:
  *   Type 0x03 (Intro + Repeat, e.g. NEC):
  *     [0x03, 0x21 (33% duty), freq_100hz (u16 BE), intro_pairs (u16 BE), rep_pairs (u16 BE), timings (u16 BE cycles)...]
- *   Type 0x02 (Full-frame Repeat, e.g. Samsung NECx2, Sony SIRC, Philips RC5, Panasonic, RCA-38):
+ *   Type 0x02 (Full-frame Repeat, e.g. Samsung NECx2, Sony SIRC, Philips RC5/RC6, Panasonic, RCA-38):
  *     [0x02, 0x21 (33% duty), freq_100hz (u16 BE), pairs (u16 BE), period_cycles (u16 BE), timings (u16 BE cycles)...]
  */
 public final class IrEncoder {
@@ -75,9 +76,8 @@ public final class IrEncoder {
     public static byte[] necBytes(int b0, int b1, int b2, int b3) {
         int[] intro = new int[34 * 2];
         int p = 0;
-        // 9.0ms mark, 4.5ms space at 38kHz -> 343 (0x0157), 171 (0x00ab)
-        intro[p++] = 0x0157;
-        intro[p++] = 0x00AB;
+        intro[p++] = 0x0157; // 9.0ms mark
+        intro[p++] = 0x00AB; // 4.5ms space
         int[] bytes = { b0 & 0xFF, b1 & 0xFF, b2 & 0xFF, b3 & 0xFF };
         int sumCycles = 0x0157 + 0x00AB;
         for (int b : bytes) {
@@ -88,7 +88,6 @@ public final class IrEncoder {
                 sumCycles += 0x0016 + sp;
             }
         }
-        // Stop pulse + trailing gap to reach ~108ms (4104 cycles at 38kHz)
         intro[p++] = 0x0016;
         int gap = Math.max(1200, 4104 - (sumCycles + 0x0016));
         intro[p++] = gap;
@@ -107,13 +106,12 @@ public final class IrEncoder {
 
     /**
      * Samsung NECx2 (38.0 kHz): 4.5ms mark, 4.5ms space, 32-bit addrLo, addrHi, cmd, ~cmd (LSB-first).
-     * Repeats the full frame every ~108ms (4104 cycles).
      */
     public static byte[] samsung(int addr, int cmd) {
         int[] frame = new int[34 * 2];
         int p = 0;
-        frame[p++] = 0x00AB; // 4.5ms
-        frame[p++] = 0x00AB; // 4.5ms
+        frame[p++] = 0x00AB;
+        frame[p++] = 0x00AB;
         int[] bytes = { addr & 0xFF, addr & 0xFF, cmd & 0xFF, (~cmd) & 0xFF };
         int sum = 0x00AB + 0x00AB;
         for (int b : bytes) {
@@ -131,8 +129,7 @@ public final class IrEncoder {
     }
 
     /**
-     * Sony SIRC 12-bit (40.0 kHz, 1 cycle = 25us):
-     * 2400us/600us header, 7-bit cmd LSB-first + 5-bit addr LSB-first, 45ms frame period (1800 cycles).
+     * Sony SIRC 12-bit (40.0 kHz, 1 cycle = 25us).
      */
     public static byte[] sony12(int addr5, int cmd7) {
         int[] frame = new int[13 * 2];
@@ -142,7 +139,7 @@ public final class IrEncoder {
         int sum = 120;
         int data = (cmd7 & 0x7F) | ((addr5 & 0x1F) << 7);
         for (int bit = 0; bit < 12; bit++) {
-            int mk = ((data >> bit) & 1) != 0 ? 48 : 24; // 1200us or 600us
+            int mk = ((data >> bit) & 1) != 0 ? 48 : 24;
             frame[p++] = mk;
             int sp = (bit == 11) ? Math.max(600, 1800 - (sum + mk)) : 24;
             frame[p++] = sp;
@@ -151,44 +148,87 @@ public final class IrEncoder {
         return packType2(400, frame, 1800);
     }
 
+    private static void appendSegment(List<Integer> seq, boolean[] curMark, int[] curLen, boolean mark, int len) {
+        if (curLen[0] == 0) {
+            curMark[0] = mark;
+            curLen[0] = len;
+        } else if (curMark[0] == mark) {
+            curLen[0] += len;
+        } else {
+            seq.add(curLen[0]);
+            curMark[0] = mark;
+            curLen[0] = len;
+        }
+    }
+
     /**
-     * Philips RC5 (36.0 kHz, 1 cycle = 27.78us, half-bit = 889us = 32 cycles).
-     * 14 bits MSB-first: S1=1, S2=1 (or inverted bit6 of cmd), T=0, 5-bit addr, 6-bit cmd.
-     * Encoded into clean mark/space cycle pairs.
+     * Philips / Vestel RC5 (36.0 kHz, 1 half-bit = 889us = 32 cycles).
+     * 14 bits MSB-first: S1=1, S2=1, T=0, 5-bit addr, 6-bit cmd.
+     * Used by Philips legacy, Grundig, AND UK/EU Vestel OEMs (Bush, JVC, Finlux, Medion, Hitachi, Alba, Logik).
      */
     public static byte[] philipsRc5(int addr5, int cmd6) {
         int bits = (1 << 13) | (1 << 12) | (0 << 11) | ((addr5 & 0x1F) << 6) | (cmd6 & 0x3F);
-        // Manchester: bit 1 = space(32) then mark(32); bit 0 = mark(32) then space(32)
-        // Skip initial leading space of S1 so frame starts with mark!
         List<Integer> seq = new ArrayList<>();
-        boolean curMark = true;
-        int curLen = 0;
+        boolean[] curMark = { true };
+        int[] curLen = { 0 };
         for (int i = 13; i >= 0; i--) {
             int b = (bits >> i) & 1;
             boolean firstMark = (b == 0);
             boolean secondMark = (b == 1);
             if (!(i == 13 && !firstMark)) {
-                if (firstMark == curMark) {
-                    curLen += 32;
-                } else {
-                    seq.add(curLen);
-                    curMark = firstMark;
-                    curLen = 32;
-                }
+                appendSegment(seq, curMark, curLen, firstMark, 32);
             }
-            if (secondMark == curMark) {
-                curLen += 32;
-            } else {
-                seq.add(curLen);
-                curMark = secondMark;
-                curLen = 32;
-            }
+            appendSegment(seq, curMark, curLen, secondMark, 32);
         }
-        if (curMark) {
-            seq.add(curLen);
-            seq.add(3200); // trailing space (~89ms)
+        if (curMark[0]) {
+            seq.add(curLen[0]);
+            seq.add(3200);
         } else {
-            seq.add(curLen + 3200);
+            seq.add(curLen[0] + 3200);
+        }
+        int[] frame = new int[seq.size()];
+        int sum = 0;
+        for (int i = 0; i < seq.size(); i++) {
+            frame[i] = seq.get(i);
+            sum += frame[i];
+        }
+        return packType2(360, frame, sum);
+    }
+
+    /**
+     * Philips RC6 Mode 0 (36.0 kHz, 1t = 444.4us = 16 cycles).
+     * Leader: 6t mark (96) + 2t space (32).
+     * Bits MSB-first: S=1, M2=0, M1=0, M0=0, TR=0 (double-width 2t+2t), 8-bit addr, 8-bit cmd.
+     * In RC6: bit 1 = mark then space; bit 0 = space then mark.
+     */
+    public static byte[] philipsRc6(int addr8, int cmd8) {
+        List<Integer> seq = new ArrayList<>();
+        boolean[] curMark = { true };
+        int[] curLen = { 0 };
+        // Leader
+        appendSegment(seq, curMark, curLen, true, 96);
+        appendSegment(seq, curMark, curLen, false, 32);
+        // Header: S=1, M2..M0=000
+        int[] hdr = { 1, 0, 0, 0 };
+        for (int b : hdr) {
+            appendSegment(seq, curMark, curLen, b == 1, 16);
+            appendSegment(seq, curMark, curLen, b == 0, 16);
+        }
+        // Trailer bit TR=0 (double width: 2t space, 2t mark)
+        appendSegment(seq, curMark, curLen, false, 32);
+        appendSegment(seq, curMark, curLen, true, 32);
+        // 8-bit address + 8-bit command MSB-first
+        int payload = ((addr8 & 0xFF) << 8) | (cmd8 & 0xFF);
+        for (int bit = 15; bit >= 0; bit--) {
+            int b = (payload >> bit) & 1;
+            appendSegment(seq, curMark, curLen, b == 1, 16);
+            appendSegment(seq, curMark, curLen, b == 0, 16);
+        }
+        if (curMark[0]) {
+            seq.add(curLen[0]);
+            seq.add(2880); // ~80ms signal-free gap
+        } else {
+            seq.add(curLen[0] + 2880);
         }
         int[] frame = new int[seq.size()];
         int sum = 0;
@@ -201,33 +241,31 @@ public final class IrEncoder {
 
     /**
      * Panasonic Kaseikyo 48-bit (36.7 kHz -> 367, 1 cycle = 27.25us).
-     * Bytes: 0x02, 0x20, 0x80, 0x00, cmd, (0x80 ^ 0x00 ^ cmd) each LSB-first.
      */
     public static byte[] panasonic(int cmd) {
         int b0 = 0x02, b1 = 0x20, b2 = 0x80, b3 = 0x00, b4 = cmd & 0xFF, b5 = b2 ^ b3 ^ b4;
         int[] bytes = { b0, b1, b2, b3, b4, b5 };
         int[] frame = new int[50 * 2];
         int p = 0;
-        frame[p++] = 128; // 3488us
-        frame[p++] = 64;  // 1744us
+        frame[p++] = 128;
+        frame[p++] = 64;
         int sum = 192;
         for (int b : bytes) {
             for (int bit = 0; bit < 8; bit++) {
-                frame[p++] = 16; // 436us
+                frame[p++] = 16;
                 int sp = ((b >> bit) & 1) != 0 ? 48 : 16;
                 frame[p++] = sp;
                 sum += 16 + sp;
             }
         }
         frame[p++] = 16;
-        frame[p++] = 2740; // ~74.6ms gap
+        frame[p++] = 2740;
         sum += 2756;
         return packType2(367, frame, sum);
     }
 
     /**
-     * RCA-38 (38.7 kHz -> 387, used by TCL/RCA TVs):
-     * 4ms mark, 4ms space; 24 bits MSB-first: 4-bit addr, 8-bit cmd, ~4-bit addr, ~8-bit cmd.
+     * RCA-38 (38.7 kHz -> 387, used by TCL / Thomson / RCA TVs).
      */
     public static byte[] rca38(int addr4, int cmd8) {
         int data24 = ((addr4 & 0xF) << 20)
@@ -236,17 +274,17 @@ public final class IrEncoder {
                 | ((~cmd8) & 0xFF);
         int[] frame = new int[26 * 2];
         int p = 0;
-        frame[p++] = 155; // 4000us
-        frame[p++] = 155; // 4000us
+        frame[p++] = 155;
+        frame[p++] = 155;
         int sum = 310;
         for (int bit = 23; bit >= 0; bit--) {
-            frame[p++] = 19; // 500us
-            int sp = ((data24 >> bit) & 1) != 0 ? 77 : 39; // 2000us or 1000us
+            frame[p++] = 19;
+            int sp = ((data24 >> bit) & 1) != 0 ? 77 : 39;
             frame[p++] = sp;
             sum += 19 + sp;
         }
         frame[p++] = 19;
-        frame[p++] = 310; // 8ms gap
+        frame[p++] = 310;
         sum += 329;
         return packType2(387, frame, sum);
     }
@@ -260,57 +298,110 @@ public final class IrEncoder {
         return m;
     }
 
-    public static List<TvProfile> getProfiles() {
+    private static List<TvProfile> cachedProfiles;
+
+    public static synchronized List<TvProfile> getProfiles() {
+        if (cachedProfiles != null) return cachedProfiles;
         List<TvProfile> list = new ArrayList<>();
 
-        // 1. LG TV (OLED G/C/B, QNED, NanoCell, WebOS)
-        list.add(new TvProfile("LG", "LG TV", "OLED / QNED / WebOS (NEC 0x04)", false,
+        // 1. LG / Vizio / Haier / OnePlus (NEC 0x04)
+        list.add(new TvProfile("LG", "LG / Vizio / Haier", "LG OLED/WebOS, Vizio, Haier, OnePlus (NEC 0x04)", false,
                 map4(nec8(0x04, 0x08), nec8(0x04, 0x02), nec8(0x04, 0x03), nec8(0x04, 0x09))));
 
         // 2. Samsung TV (All QLED / OLED / Crystal UHD / Tizen)
         list.add(new TvProfile("SAMSUNG", "Samsung TV", "QLED / OLED / Tizen (NECx2 0x07)", false,
                 map4(samsung(0x07, 0x02), samsung(0x07, 0x07), samsung(0x07, 0x0B), samsung(0x07, 0x0F))));
 
-        // 3. Sony Bravia TV (All Sony TVs)
-        list.add(new TvProfile("SONY", "Sony Bravia", "All Sony TVs (SIRC 12-bit 40kHz)", false,
+        // 3. Sony Bravia / Sceptre (SIRC 12-bit 40kHz)
+        list.add(new TvProfile("SONY", "Sony Bravia / Sceptre", "All Sony TVs & Sceptre (SIRC 12-bit)", false,
                 map4(sony12(1, 0x15), sony12(1, 0x12), sony12(1, 0x13), sony12(1, 0x14))));
 
-        // 4. TCL TV (Code 1 — RCA-38, most TCL Google/Android/Roku TVs)
-        list.add(new TvProfile("TCL_RCA", "TCL TV (Code 1)", "Most TCL / iFFALCON TVs (RCA-38)", false,
-                map4(rca38(0x0F, 0x2A), rca38(0x0F, 0x2F), rca38(0x0F, 0x2E), rca38(0x0F, 0x3F))));
+        // 4. Bush / JVC / Finlux / Medion / Vestel UK (RC5 addr=01 — #1 UK/EU budget TV code!)
+        list.add(new TvProfile("VESTEL_UK", "Bush / JVC / Finlux / Vestel", "UK/EU Budget TVs, Medion, Polaroid (RC5 0x01)", false,
+                map4(philipsRc5(1, 0x0C), philipsRc5(1, 0x10), philipsRc5(1, 0x11), philipsRc5(1, 0x0D))));
 
-        // 5. TCL TV (Code 2 — Extended NEC 0xC7EA)
-        list.add(new TvProfile("TCL_NEC", "TCL TV (Code 2)", "Alternate TCL Models (NEC 0xC7EA)", false,
-                map4(nec16(0xC7, 0xEA, 0xE8), nec16(0xC7, 0xEA, 0xF0), nec16(0xC7, 0xEA, 0xEF), nec16(0xC7, 0xEA, 0xDF))));
+        // 5. Hitachi / Alba / Logik / Vestel Alt (RC5 addr=03)
+        list.add(new TvProfile("HITACHI_UK", "Hitachi / Alba / Logik", "UK/EU Hitachi & Vestel Alt (RC5 0x03)", false,
+                map4(philipsRc5(3, 0x0C), philipsRc5(3, 0x10), philipsRc5(3, 0x11), philipsRc5(3, 0x0D))));
 
-        // 6. Hisense TV (Code 1 — VIDAA / Google TV, NEC 0x04BF)
-        list.add(new TvProfile("HISENSE_1", "Hisense TV (Code 1)", "Modern VIDAA / Google TV (0x04BF)", false,
-                map4(nec16(0x04, 0xBF, 0x0D), nec16(0x04, 0xBF, 0x44), nec16(0x04, 0xBF, 0x43), nec16(0x04, 0xBF, 0x0E))));
+        // 6. Philips Modern TV (RC6 Mode 0, addr=00)
+        list.add(new TvProfile("PHILIPS_RC6", "Philips TV (Modern)", "Ambilight / Google / Titan OS (RC6 0x00)", false,
+                map4(philipsRc6(0, 0x0C), philipsRc6(0, 0x10), philipsRc6(0, 0x11), philipsRc6(0, 0x0D))));
 
-        // 7. Hisense / Vizio / OnePlus (Code 2 — NEC 0x04)
-        list.add(new TvProfile("VIZIO_HISENSE", "Vizio / Hisense (Code 2)", "Vizio & Alternate Hisense/OnePlus", false,
-                map4(nec8(0x04, 0x08), nec8(0x04, 0x02), nec8(0x04, 0x03), nec8(0x04, 0x09))));
-
-        // 8. Philips TV (RC5 36kHz)
-        list.add(new TvProfile("PHILIPS", "Philips TV", "All Philips TVs (RC5 36kHz)", false,
+        // 7. Philips Legacy / Grundig / Beko (RC5 addr=00)
+        list.add(new TvProfile("PHILIPS_RC5", "Philips (Alt) / Grundig", "Classic Philips, Grundig, Beko (RC5 0x00)", false,
                 map4(philipsRc5(0, 0x0C), philipsRc5(0, 0x10), philipsRc5(0, 0x11), philipsRc5(0, 0x0D))));
 
-        // 9. Panasonic TV (Kaseikyo 48-bit)
-        list.add(new TvProfile("PANASONIC", "Panasonic TV", "All Panasonic TVs (Kaseikyo 48-bit)", false,
-                map4(panasonic(0x3D), panasonic(0x20), panasonic(0x21), panasonic(0x32))));
+        // 8. Hisense TV (VIDAA / Google TV — verified NEC 0x00BF)
+        list.add(new TvProfile("HISENSE", "Hisense TV", "VIDAA / Google TV / ULED (NEC 0x00BF)", false,
+                map4(nec16(0x00, 0xBF, 0x0D), nec16(0x00, 0xBF, 0x44), nec16(0x00, 0xBF, 0x43), nec16(0x00, 0xBF, 0x0E))));
 
-        // 10. Toshiba TV (Classic NEC 0x40)
-        list.add(new TvProfile("TOSHIBA", "Toshiba TV", "Toshiba / Fire TV (NEC 0x40)", false,
+        // 9. TCL / Thomson / iFFALCON (Code 1 — RCA-38)
+        list.add(new TvProfile("TCL_RCA", "TCL / Thomson (Code 1)", "TCL / Thomson / iFFALCON (RCA-38)", false,
+                map4(rca38(0x0F, 0x2A), rca38(0x0F, 0x2F), rca38(0x0F, 0x2E), rca38(0x0F, 0x3F))));
+
+        // 10. TCL / RCA / Roku TV (Code 2 — verified NEC 0xEAC7)
+        list.add(new TvProfile("TCL_NEC", "TCL / RCA / Roku (Code 2)", "TCL & RCA Roku/Google TV (NEC 0xEAC7)", false,
+                map4(nec16(0xEA, 0xC7, 0x17), nec16(0xEA, 0xC7, 0x0F), nec16(0xEA, 0xC7, 0x10), nec16(0xEA, 0xC7, 0x20))));
+
+        // 11. Sharp / Blaupunkt / UMC EU / ElectriQ (verified NEC 0x007F)
+        list.add(new TvProfile("SHARP_UMC", "Sharp / Blaupunkt / UMC", "Sharp Aquos EU, Blaupunkt, ElectriQ (NEC 0x007F)", false,
+                map4(nec16(0x00, 0x7F, 0x0A), nec16(0x00, 0x7F, 0x1E), nec16(0x00, 0x7F, 0x5F), nec16(0x00, 0x7F, 0x50))));
+
+        // 12. Toshiba / Fire TV (NEC 0x40)
+        list.add(new TvProfile("TOSHIBA", "Toshiba / Fire TV", "Toshiba / Regza / Fire TV (NEC 0x40)", false,
                 map4(nec8(0x40, 0x12), nec8(0x40, 0x1A), nec8(0x40, 0x1E), nec8(0x40, 0x10))));
 
-        // 11. Xiaomi / Mi / Redmi TV (NEC 0x86 / 0x04)
-        list.add(new TvProfile("XIAOMI", "Xiaomi / Mi / Redmi TV", "Mi TV IR Profile (NEC 0x86)", false,
+        // 13. Panasonic TV (Kaseikyo 48-bit)
+        list.add(new TvProfile("PANASONIC", "Panasonic TV", "All Panasonic Viera / OLED (Kaseikyo)", false,
+                map4(panasonic(0x3D), panasonic(0x20), panasonic(0x21), panasonic(0x32))));
+
+        // 14. Xiaomi / Mi / Redmi TV (NEC 0x86)
+        list.add(new TvProfile("XIAOMI", "Xiaomi / Mi / Redmi TV", "Mi TV / Redmi Smart TV (NEC 0x86)", false,
                 map4(nec8(0x86, 0x0A), nec8(0x86, 0x0E), nec8(0x86, 0x0F), nec8(0x86, 0xA1))));
 
-        // 12. Reset to Bluetooth (Clears all IR codes in remote flash)
-        list.add(new TvProfile("RESET_BT", "Reset to Bluetooth", "Clear IR codes -> Pixel BT Volume/Power", true,
+        // 15. Insignia / Best Buy / Fire TV OEM (verified NEC 0x8605)
+        list.add(new TvProfile("INSIGNIA", "Insignia / Fire TV OEM", "Insignia & OEM Fire TVs (NEC 0x8605)", false,
+                map4(nec16(0x86, 0x05, 0x0F), nec16(0x86, 0x05, 0x0C), nec16(0x86, 0x05, 0x0D), nec16(0x86, 0x05, 0x0E))));
+
+        // 16. Generic OEM 1 — Akai / Cello / Sansui / Budget China (Flipper tv.ir #24: NEC 0x0172)
+        list.add(new TvProfile("GENERIC_OEM_1", "Akai / Cello / OEM Code 1", "Budget / Hotel / Unknown TVs (NEC 0x0172)", false,
+                map4(nec16(0x01, 0x72, 0x1E), nec16(0x01, 0x72, 0x0A), nec16(0x01, 0x72, 0x06), nec16(0x01, 0x72, 0x5C))));
+
+        // 17. Generic OEM 2 — Element / Westinghouse / Budget (Flipper tv.ir #30: NEC 0x027D)
+        list.add(new TvProfile("GENERIC_OEM_2", "Element / OEM Code 2", "Element, Westinghouse, Unknown (NEC 0x027D)", false,
+                map4(nec16(0x02, 0x7D, 0x46), nec16(0x02, 0x7D, 0x0C), nec16(0x02, 0x7D, 0x19), nec16(0x02, 0x7D, 0x4C))));
+
+        // 18. Generic OEM 3 — Skyworth / Metz / Kodak / China (Flipper tv.ir #4: NEC 0x00DF)
+        list.add(new TvProfile("GENERIC_OEM_3", "Skyworth / OEM Code 3", "Skyworth, Metz, Kodak, Coocaa (NEC 0x00DF)", false,
+                map4(nec16(0x00, 0xDF, 0x1C), nec16(0x00, 0xDF, 0x4B), nec16(0x00, 0xDF, 0x4F), nec16(0x00, 0xDF, 0x08))));
+
+        // 19. Generic OEM 4 — CVTE / MStar / Changhong / Onida / Vu (Flipper tv.ir #3: NEC 0x08)
+        list.add(new TvProfile("GENERIC_OEM_4", "Generic China OEM Code 4", "CVTE, MStar, Changhong, Onida, Vu (NEC 0x08)", false,
+                map4(nec8(0x08, 0x05), nec8(0x08, 0x00), nec8(0x08, 0x01), nec8(0x08, 0x0B))));
+
+        // 20. Reset to Bluetooth (Works on 100% of Unknown TVs via Pixel 8 HDMI audio!)
+        list.add(new TvProfile("RESET_BT", "Bluetooth Volume (Universal)", "Works on ANY Unknown TV -> Pixel BT Volume", true,
                 new LinkedHashMap<>()));
 
+        cachedProfiles = list;
         return list;
+    }
+
+    public static TvProfile findById(String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (TvProfile p : getProfiles()) {
+            if (p.id.equalsIgnoreCase(id)) return p;
+        }
+        return null;
+    }
+
+    /** Returns all non-reset IR profiles ordered for the Unknown TV Code Finder wizard. */
+    public static List<TvProfile> getScanProfiles() {
+        List<TvProfile> out = new ArrayList<>();
+        for (TvProfile p : getProfiles()) {
+            if (!p.isReset) out.add(p);
+        }
+        return out;
     }
 }

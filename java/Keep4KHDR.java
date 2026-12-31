@@ -144,6 +144,67 @@ public class Keep4KHDR implements Runnable {
         try { new File(path).delete(); } catch (Throwable ignored) {}
     }
 
+    /* Parse connected TV's VESA EDID Manufacturer PNP ID (bytes 8..9), Product Code (10..11),
+     * and 13-byte Monitor Name (0xFC descriptor), persist to /data/local/tmp/.last_tv_edid,
+     * and broadcast silently to TvRemoteIrSetup so Google TV Remote IR auto-matches ANY TV!
+     */
+    static void broadcastTvEdidAsync() {
+        Thread t = new Thread(() -> {
+            try {
+                File f = new File("/sys/class/drm/card0-DP-1/edid");
+                if (!f.exists()) return;
+                byte[] edid = new byte[128];
+                int n;
+                try (FileInputStream fis = new FileInputStream(f)) {
+                    n = fis.read(edid);
+                }
+                if (n < 128) return;
+                // Validate EDID header 00 FF FF FF FF FF FF 00
+                if ((edid[0] & 0xFF) != 0x00 || (edid[1] & 0xFF) != 0xFF || (edid[7] & 0xFF) != 0x00) return;
+
+                int mfg = ((edid[8] & 0xFF) << 8) | (edid[9] & 0xFF);
+                char c1 = (char) ('@' + ((mfg >> 10) & 0x1F));
+                char c2 = (char) ('@' + ((mfg >> 5) & 0x1F));
+                char c3 = (char) ('@' + (mfg & 0x1F));
+                String pnp = "" + c1 + c2 + c3;
+                int prod = (edid[10] & 0xFF) | ((edid[11] & 0xFF) << 8);
+                String product = String.format("%04X", prod);
+
+                String monitorName = "";
+                for (int off = 54; off <= 108; off += 18) {
+                    if (edid[off] == 0 && edid[off + 1] == 0 && edid[off + 2] == 0
+                            && (edid[off + 3] & 0xFF) == 0xFC) {
+                        StringBuilder sb = new StringBuilder();
+                        for (int j = 5; j < 18; j++) {
+                            int ch = edid[off + j] & 0xFF;
+                            if (ch == 0x0A || ch == 0x00) break;
+                            if (ch >= 0x20 && ch <= 0x7E) sb.append((char) ch);
+                        }
+                        monitorName = sb.toString().trim();
+                        break;
+                    }
+                }
+
+                // Write world-readable snapshot for MainActivity UI
+                File out = new File("/data/local/tmp/.last_tv_edid");
+                touchFile(out.getAbsolutePath(), pnp + "|" + product + "|" + monitorName + "\n");
+                out.setReadable(true, false);
+
+                System.out.println("EDID Auto-IR broadcast: pnp=" + pnp + " product=" + product + " name=" + monitorName);
+                new ProcessBuilder(
+                        "/system/bin/am", "broadcast",
+                        "-n", "com.preetknight.tvirsetup/.AutoIrReceiver",
+                        "-a", "com.preetknight.tvirsetup.AUTO_EDID",
+                        "--es", "pnp", pnp,
+                        "--es", "product", product,
+                        "--es", "name", monitorName
+                ).start().waitFor();
+            } catch (Throwable ignored) {}
+        }, "AutoIrEdid");
+        t.setDaemon(true);
+        t.start();
+    }
+
     @Override
     public void run() {
         try {
@@ -228,6 +289,7 @@ public class Keep4KHDR implements Runnable {
                             if (skipFirstHdr) {
                                 skipFirstHdr = false;
                                 ensureHdmiAudioEnabled();
+                                broadcastTvEdidAsync();
                                 lastHandledId = id;
                                 System.out.println("Initial boot display " + id + " already configured by Set4KHDR");
                             } else {
@@ -238,6 +300,7 @@ public class Keep4KHDR implements Runnable {
                                     System.out.println("overrideHdrTypes skipped on reconnect: " + hdrErr);
                                 }
                                 ensureHdmiAudioEnabled();
+                                broadcastTvEdidAsync();
                                 audioRecheckTicks = 3;
                                 lastHandledId = id;
                                 System.out.println("Applied EDID HDR mask=" + edidHdrMask + " on display " + id);

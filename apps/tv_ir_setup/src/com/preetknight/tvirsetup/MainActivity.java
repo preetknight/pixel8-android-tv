@@ -23,15 +23,27 @@ import java.util.Map;
 
 public class MainActivity extends Activity {
 
-    private static final String PREFS = "tv_ir_setup_prefs";
-    private static final String KEY_ACTIVE_ID = "active_brand_id";
     private static final int REQ_BT = 101;
 
     private BleIrProgrammer programmer;
     private TextView remoteInfoView;
+    private TextView tvInfoView;
     private TextView statusBanner;
+    private TextView autoToggleBtn;
+
+    // Unknown TV Code Finder bar
+    private LinearLayout finderBar;
+    private TextView finderTitleView;
+    private TextView finderNextBtn;
+    private TextView finderSaveBtn;
+    private TextView finderExitBtn;
+    private boolean finderActive = false;
+    private int finderIndex = 0;
+    private List<IrEncoder.TvProfile> scanProfiles;
+
     private final Map<String, TextView> badgeViews = new HashMap<>();
     private List<IrEncoder.TvProfile> profiles;
+    private EdidTvMatcher.EdidInfo currentEdid;
     private boolean busy = false;
 
     @Override
@@ -40,24 +52,25 @@ public class MainActivity extends Activity {
 
         programmer = new BleIrProgrammer(this);
         profiles = IrEncoder.getProfiles();
+        scanProfiles = IrEncoder.getScanProfiles();
+        currentEdid = EdidTvMatcher.loadCurrentEdid(this);
 
         buildUi();
         ensurePermissionAndRefresh();
 
-        // Optional ADB/Intent triggers: --es brand LG, --ez ring true, --ez stop_ring true
         if (getIntent() != null) {
             if (getIntent().getBooleanExtra("ring", false)) {
                 statusBanner.postDelayed(() -> triggerRing(30), 300);
             } else if (getIntent().getBooleanExtra("stop_ring", false)) {
                 statusBanner.postDelayed(() -> triggerRing(0), 300);
+            } else if (getIntent().getBooleanExtra("auto_edid", false)) {
+                statusBanner.postDelayed(this::runAutoMatch, 350);
             } else {
                 String autoBrand = getIntent().getStringExtra("brand");
                 if (autoBrand != null && !autoBrand.isEmpty()) {
-                    for (IrEncoder.TvProfile p : profiles) {
-                        if (p.id.equalsIgnoreCase(autoBrand)) {
-                            statusBanner.postDelayed(() -> applyProfile(p), 400);
-                            break;
-                        }
+                    IrEncoder.TvProfile p = IrEncoder.findById(autoBrand);
+                    if (p != null) {
+                        statusBanner.postDelayed(() -> applyProfile(p, true), 400);
                     }
                 }
             }
@@ -69,11 +82,30 @@ public class MainActivity extends Activity {
                 TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
+    private TextView makeHeaderBtn(String label, int leftMarginDp, View.OnClickListener click) {
+        TextView btn = new TextView(this);
+        btn.setText(label);
+        btn.setTextColor(Color.WHITE);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setBackgroundResource(R.drawable.card_selector);
+        btn.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(true);
+        btn.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(leftMarginDp), 0, 0, 0);
+        btn.setLayoutParams(lp);
+        btn.setOnClickListener(click);
+        return btn;
+    }
+
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0B0E14"));
-        root.setPadding(dp(36), dp(24), dp(36), dp(24));
+        root.setPadding(dp(34), dp(22), dp(34), dp(20));
 
         // Header Row
         LinearLayout header = new LinearLayout(this);
@@ -82,55 +114,79 @@ public class MainActivity extends Activity {
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleCol.setLayoutParams(titleLp);
+        titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView title = new TextView(this);
         title.setText("TV Remote IR Setup");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(title);
 
         remoteInfoView = new TextView(this);
         remoteInfoView.setText("Detecting Google TV Remote...");
         remoteInfoView.setTextColor(Color.parseColor("#94A3B8"));
-        remoteInfoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        remoteInfoView.setPadding(0, dp(3), 0, 0);
+        remoteInfoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        remoteInfoView.setPadding(0, dp(2), 0, 0);
         titleCol.addView(remoteInfoView);
+
+        tvInfoView = new TextView(this);
+        tvInfoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvInfoView.setPadding(0, dp(2), 0, 0);
+        titleCol.addView(tvInfoView);
         header.addView(titleCol);
 
-        TextView ringBtn = new TextView(this);
-        ringBtn.setText("Ring Remote");
-        ringBtn.setTextColor(Color.WHITE);
-        ringBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        ringBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        ringBtn.setBackgroundResource(R.drawable.card_selector);
-        ringBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
-        ringBtn.setFocusable(true);
-        ringBtn.setFocusableInTouchMode(true);
-        ringBtn.setClickable(true);
-        ringBtn.setOnClickListener(v -> triggerRing(30));
-        header.addView(ringBtn);
+        TextView autoMatchBtn = makeHeaderBtn("Auto-Match TV", 8, v -> runAutoMatch());
+        TextView finderBtn = makeHeaderBtn("Unknown TV Finder", 8, v -> startCodeFinder());
+        autoToggleBtn = makeHeaderBtn("", 8, v -> toggleAutoEdid());
+        TextView ringBtn = makeHeaderBtn("Ring Remote", 8, v -> triggerRing(30));
+        refreshAutoToggleText();
 
+        header.addView(autoMatchBtn);
+        header.addView(finderBtn);
+        header.addView(autoToggleBtn);
+        header.addView(ringBtn);
         root.addView(header);
 
         // Status Banner
         statusBanner = new TextView(this);
-        statusBanner.setText("Select your TV brand below and press OK to flash IR codes to your remote.");
+        statusBanner.setText("Auto-EDID detects known TVs automatically. For unheard-of brands, press 'Unknown TV Finder' to scan 19 IR families in seconds!");
         statusBanner.setTextColor(Color.parseColor("#E2E8F0"));
-        statusBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        statusBanner.setPadding(dp(16), dp(11), dp(16), dp(11));
-        GradientDrawable bannerBg = new GradientDrawable();
-        bannerBg.setColor(Color.parseColor("#162033"));
-        bannerBg.setCornerRadius(dp(10));
-        bannerBg.setStroke(dp(1), Color.parseColor("#2563EB"));
-        statusBanner.setBackground(bannerBg);
+        statusBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        statusBanner.setPadding(dp(15), dp(10), dp(15), dp(10));
+        setBannerStyle(statusBanner, "#162033", "#2563EB");
         LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bannerLp.setMargins(0, dp(14), 0, dp(16));
+        bannerLp.setMargins(0, dp(12), 0, dp(12));
         statusBanner.setLayoutParams(bannerLp);
         root.addView(statusBanner);
+
+        // Interactive Unknown TV Code Finder Bar (hidden until activated)
+        finderBar = new LinearLayout(this);
+        finderBar.setOrientation(LinearLayout.HORIZONTAL);
+        finderBar.setGravity(Gravity.CENTER_VERTICAL);
+        finderBar.setPadding(dp(16), dp(12), dp(16), dp(12));
+        setBannerStyle(finderBar, "#1E1B3A", "#8B5CF6");
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fLp.setMargins(0, 0, 0, dp(12));
+        finderBar.setLayoutParams(fLp);
+        finderBar.setVisibility(View.GONE);
+
+        finderTitleView = new TextView(this);
+        finderTitleView.setTextColor(Color.WHITE);
+        finderTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        finderTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        finderTitleView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        finderBar.addView(finderTitleView);
+
+        finderSaveBtn = makeHeaderBtn("Works! Save for this TV", 8, v -> saveFinderCurrent());
+        finderNextBtn = makeHeaderBtn("No, Try Next Code ->", 8, v -> tryNextFinderCode());
+        finderExitBtn = makeHeaderBtn("Close", 8, v -> stopCodeFinder());
+        finderBar.addView(finderSaveBtn);
+        finderBar.addView(finderNextBtn);
+        finderBar.addView(finderExitBtn);
+        root.addView(finderBar);
 
         // Scrollable 2-Column TV Brand Grid
         ScrollView scroll = new ScrollView(this);
@@ -141,7 +197,8 @@ public class MainActivity extends Activity {
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
 
-        String activeId = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_ACTIVE_ID, "");
+        String activeId = getSharedPreferences(EdidTvMatcher.PREFS, MODE_PRIVATE)
+                .getString(EdidTvMatcher.KEY_ACTIVE_ID, "");
         View firstCard = null;
 
         for (int i = 0; i < profiles.size(); i += 2) {
@@ -149,7 +206,7 @@ public class MainActivity extends Activity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.setMargins(0, 0, 0, dp(12));
+            rowLp.setMargins(0, 0, 0, dp(10));
             row.setLayoutParams(rowLp);
 
             View left = makeCard(profiles.get(i), activeId, true);
@@ -170,9 +227,18 @@ public class MainActivity extends Activity {
         root.addView(scroll);
         setContentView(root);
 
+        refreshTvInfo();
         if (firstCard != null) {
             firstCard.requestFocus();
         }
+    }
+
+    private void setBannerStyle(View v, String bgHex, String borderHex) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(bgHex));
+        gd.setCornerRadius(dp(10));
+        gd.setStroke(dp(1), Color.parseColor(borderHex));
+        v.setBackground(gd);
     }
 
     private View makeCard(IrEncoder.TvProfile profile, String activeId, boolean isLeft) {
@@ -180,7 +246,7 @@ public class MainActivity extends Activity {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setBackgroundResource(R.drawable.card_selector);
-        card.setPadding(dp(18), dp(14), dp(18), dp(14));
+        card.setPadding(dp(16), dp(12), dp(16), dp(12));
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         card.setClickable(true);
@@ -195,15 +261,15 @@ public class MainActivity extends Activity {
 
         TextView nameTv = new TextView(this);
         nameTv.setText(profile.name);
-        nameTv.setTextColor(profile.isReset ? Color.parseColor("#FCA5A5") : Color.WHITE);
-        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        nameTv.setTextColor(profile.isReset ? Color.parseColor("#93C5FD") : Color.WHITE);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         textCol.addView(nameTv);
 
         TextView subTv = new TextView(this);
         subTv.setText(profile.subtitle);
         subTv.setTextColor(Color.parseColor("#94A3B8"));
-        subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         subTv.setPadding(0, dp(2), 0, 0);
         textCol.addView(subTv);
         card.addView(textCol);
@@ -213,12 +279,105 @@ public class MainActivity extends Activity {
         badge.setTextColor(Color.parseColor("#34D399"));
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.setVisibility(profile.id.equals(activeId) ? View.VISIBLE : View.GONE);
+        boolean isActive = profile.id.equalsIgnoreCase(activeId)
+                || (profile.isReset && "RESET_BT".equalsIgnoreCase(activeId));
+        badge.setVisibility(isActive ? View.VISIBLE : View.GONE);
         badgeViews.put(profile.id, badge);
         card.addView(badge);
 
-        card.setOnClickListener(v -> applyProfile(profile));
+        card.setOnClickListener(v -> applyProfile(profile, true));
         return card;
+    }
+
+    private void refreshAutoToggleText() {
+        boolean on = EdidTvMatcher.isAutoEnabled(this);
+        autoToggleBtn.setText(on ? "Auto-EDID: ON" : "Auto-EDID: OFF");
+        autoToggleBtn.setTextColor(on ? Color.parseColor("#34D399") : Color.parseColor("#FCA5A5"));
+    }
+
+    private void toggleAutoEdid() {
+        boolean next = !EdidTvMatcher.isAutoEnabled(this);
+        EdidTvMatcher.setAutoEnabled(this, next);
+        refreshAutoToggleText();
+        setBanner(next
+                ? "Auto-EDID ENABLED: Remote IR switches automatically whenever you plug into any TV."
+                : "Auto-EDID DISABLED: Remote will keep your manually selected IR profile.",
+                "#162033", "#2563EB");
+    }
+
+    private void refreshTvInfo() {
+        currentEdid = EdidTvMatcher.loadCurrentEdid(this);
+        if (!currentEdid.isValid()) {
+            tvInfoView.setText("Connected TV EDID: Waiting for HDMI TV...");
+            tvInfoView.setTextColor(Color.parseColor("#94A3B8"));
+            return;
+        }
+        EdidTvMatcher.MatchResult m = EdidTvMatcher.match(this, currentEdid);
+        if (m.isUnknownFallback) {
+            tvInfoView.setText("Connected TV: " + currentEdid.displayLabel()
+                    + "  •  Unknown Brand (Universal BT Volume; use Unknown TV Finder for IR)");
+            tvInfoView.setTextColor(Color.parseColor("#FBBF24"));
+        } else {
+            String tag = "SAVED".equals(m.source) ? "Saved for this TV" : "Auto-Matched";
+            tvInfoView.setText("Connected TV: " + currentEdid.displayLabel()
+                    + "  •  " + tag + ": " + m.profile.name);
+            tvInfoView.setTextColor(Color.parseColor("#60A5FA"));
+        }
+    }
+
+    private void runAutoMatch() {
+        refreshTvInfo();
+        if (!currentEdid.isValid()) {
+            setBanner("No HDMI TV EDID found right now. Connect to a TV and try again.", "#3B1519", "#EF4444");
+            return;
+        }
+        EdidTvMatcher.MatchResult m = EdidTvMatcher.match(this, currentEdid);
+        if (m.isUnknownFallback) {
+            setBanner("Unknown TV (" + currentEdid.displayLabel() + ") — flashing Universal Bluetooth Volume. Press 'Unknown TV Finder' to scan TV IR codes!",
+                    "#3B2A10", "#F59E0B");
+        }
+        applyProfile(m.profile, false);
+    }
+
+    private void startCodeFinder() {
+        if (busy) return;
+        finderActive = true;
+        finderIndex = 0;
+        finderBar.setVisibility(View.VISIBLE);
+        flashFinderCode();
+    }
+
+    private void stopCodeFinder() {
+        finderActive = false;
+        finderBar.setVisibility(View.GONE);
+    }
+
+    private void tryNextFinderCode() {
+        if (busy) return;
+        finderIndex = (finderIndex + 1) % scanProfiles.size();
+        flashFinderCode();
+    }
+
+    private void saveFinderCurrent() {
+        if (busy || !finderActive) return;
+        IrEncoder.TvProfile cur = scanProfiles.get(finderIndex);
+        if (currentEdid != null && currentEdid.isValid()) {
+            EdidTvMatcher.saveLearnedMapping(this, currentEdid, cur.id);
+            refreshTvInfo();
+            setBanner("✓ Saved '" + cur.name + "' permanently for " + currentEdid.displayLabel()
+                    + "! Next time you plug into this TV, it will auto-flash instantly.", "#0F2E22", "#10B981");
+        } else {
+            setBanner("✓ Kept '" + cur.name + "' active on your remote.", "#0F2E22", "#10B981");
+        }
+        stopCodeFinder();
+    }
+
+    private void flashFinderCode() {
+        IrEncoder.TvProfile p = scanProfiles.get(finderIndex);
+        finderTitleView.setText("Code " + (finderIndex + 1) + "/" + scanProfiles.size()
+                + ": " + p.name + "  — Press VOL+ on remote to test!");
+        applyProfile(p, false);
+        finderNextBtn.requestFocus();
     }
 
     private void ensurePermissionAndRefresh() {
@@ -250,11 +409,7 @@ public class MainActivity extends Activity {
 
     private void setBanner(String msg, String bgHex, String borderHex) {
         statusBanner.setText(msg);
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.parseColor(bgHex));
-        gd.setCornerRadius(dp(10));
-        gd.setStroke(dp(1), Color.parseColor(borderHex));
-        statusBanner.setBackground(gd);
+        setBannerStyle(statusBanner, bgHex, borderHex);
     }
 
     private void triggerRing(int seconds) {
@@ -294,7 +449,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void applyProfile(IrEncoder.TvProfile profile) {
+    private void applyProfile(IrEncoder.TvProfile profile, boolean rememberForCurrentTv) {
         if (busy) return;
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             ensurePermissionAndRefresh();
@@ -307,18 +462,19 @@ public class MainActivity extends Activity {
         }
 
         busy = true;
-        setBanner("Programming " + profile.name + "...", "#1E293B", "#60A5FA");
-
-        programmer.program(remote, profile, new UiCallback(this, profile));
+        setBanner("Flashing " + profile.name + " to remote...", "#1E293B", "#60A5FA");
+        programmer.program(remote, profile, new UiCallback(this, profile, rememberForCurrentTv));
     }
 
     private static final class UiCallback implements BleIrProgrammer.Callback {
         private final MainActivity act;
         private final IrEncoder.TvProfile profile;
+        private final boolean rememberForCurrentTv;
 
-        UiCallback(MainActivity act, IrEncoder.TvProfile profile) {
+        UiCallback(MainActivity act, IrEncoder.TvProfile profile, boolean rememberForCurrentTv) {
             this.act = act;
             this.profile = profile;
+            this.rememberForCurrentTv = rememberForCurrentTv;
         }
 
         @Override
@@ -330,13 +486,26 @@ public class MainActivity extends Activity {
         public void onComplete(boolean success, String message) {
             act.busy = false;
             if (success) {
-                SharedPreferences prefs = act.getSharedPreferences(PREFS, MODE_PRIVATE);
-                prefs.edit().putString(KEY_ACTIVE_ID, profile.isReset ? "" : profile.id).apply();
+                SharedPreferences prefs = act.getSharedPreferences(EdidTvMatcher.PREFS, MODE_PRIVATE);
+                String savedActive = profile.isReset ? "RESET_BT" : profile.id;
+                prefs.edit()
+                        .putString(EdidTvMatcher.KEY_ACTIVE_ID, savedActive)
+                        .remove(EdidTvMatcher.KEY_PENDING_ID)
+                        .apply();
+
+                if (rememberForCurrentTv && act.currentEdid != null && act.currentEdid.isValid()) {
+                    EdidTvMatcher.saveLearnedMapping(act, act.currentEdid, savedActive);
+                    act.refreshTvInfo();
+                }
+
                 for (Map.Entry<String, TextView> e : act.badgeViews.entrySet()) {
-                    e.getValue().setVisibility(!profile.isReset && e.getKey().equals(profile.id)
+                    e.getValue().setVisibility(e.getKey().equalsIgnoreCase(savedActive)
                             ? View.VISIBLE : View.GONE);
                 }
-                act.setBanner("✓ " + message, "#0F2E22", "#10B981");
+                String extra = (rememberForCurrentTv && act.currentEdid != null && act.currentEdid.isValid())
+                        ? " (Remembered for " + act.currentEdid.displayLabel() + ")"
+                        : "";
+                act.setBanner("✓ " + message + extra, "#0F2E22", "#10B981");
             } else {
                 act.setBanner("✗ " + message, "#3B1519", "#EF4444");
             }
