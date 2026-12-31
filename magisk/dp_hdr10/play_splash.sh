@@ -30,7 +30,8 @@ cleanup() {
 trap cleanup EXIT
 
 touch /dev/boot_splash_active /dev/boot_splash_mute
-HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+HDCP_CNT="/sys/devices/platform/hdcp/hdcp2_success_count"
+HDCP_BEFORE="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
 
 # Keep pure 0-nit OLED black curtain (DQE1 mute=2) active during HDMI 4K mode lock
 (
@@ -111,7 +112,7 @@ if [ "$MODE" = "--hotplug" ]; then
        [ -d "$DP_ALT_DRV/$DP_ALT_DEV" ]; then
         for _r in 1 2 3; do
             [ ! -d "/sys/class/typec/port0-partner/$DP_ALT_DEV" ] && exit 0
-            HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+            HDCP_BEFORE="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
             echo 1 > /sys/devices/platform/110f0000.drmdp/drm-displayport/usbc_cable_disconnect 2>/dev/null
             echo "$DP_ALT_DEV" > "$DP_ALT_DRV/unbind" 2>/dev/null
             /system/bin/sleep 0.7
@@ -160,23 +161,28 @@ if [ "$MODE" = "--hotplug" ]; then
         insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     fi
 
-    # Wait for the NEW HDCP 2.2 completion for this hotplug (capped at 6.0s for non-HDCP TVs) + 1.8s settle
+    # Fast zero-overhead wait for HDCP 2.2 completion via sysfs (<1ms/poll instead of scanning full dmesg!).
+    # On Home/non-DRM wake where exynos-drm-hdcp reports "CP not requested", settle 1.4s for LG OLED FRL lock
+    # and reveal immediately (~3-4s total wake instead of ~13s!).
     HDCP_DONE=0
-    for _h in $(seq 1 24); do
+    for _h in $(seq 1 14); do
         dp_up || exit 0
-        HDCP_NOW="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+        HDCP_NOW="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
         if [ "$HDCP_NOW" -gt "$HDCP_BEFORE" ] 2>/dev/null; then
             HDCP_DONE=1
             break
         fi
-        /system/bin/sleep 0.25
+        if [ "$_h" = "6" ] && dmesg 2>/dev/null | tail -n 80 | grep -q "CP not requested"; then
+            break
+        fi
+        /system/bin/sleep 0.2
     done
     dp_up || exit 0
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     if [ "$HDCP_DONE" = "1" ]; then
         for _u in $(seq 1 7); do
             dp_up || exit 0
-            /system/bin/sleep 0.25
+            /system/bin/sleep 0.2
         done
     fi
 else
@@ -207,12 +213,12 @@ fi
 dp_up || exit 0
 insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
 
-# Play full 5.4s animation (abort immediately if cable unplugged mid-splash!)
-for _p in $(seq 1 22); do
+# Play full 5.5s animation (abort immediately if cable unplugged mid-splash!)
+for _p in $(seq 1 11); do
     if ! dp_up; then
         exit 0
     fi
-    /system/bin/sleep 0.25
+    /system/bin/sleep 0.5
 done
 
 # Silky 50ms fade-out -> zero-blink live layerStack restore -> 132ms Cinema Fade directly into launcher

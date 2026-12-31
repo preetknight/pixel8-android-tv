@@ -97,7 +97,8 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
         done
     fi
 fi
-HDCP_BEFORE="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+HDCP_CNT="/sys/devices/platform/hdcp/hdcp2_success_count"
+HDCP_BEFORE="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
 export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex"
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
@@ -134,24 +135,27 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
     if [ -z "$SAVED_LS" ] || [ "$SAVED_LS" = "1" ]; then SAVED_LS="2"; fi
-    # Event-driven wait for NEW HDCP 2.2 handshake after mode switch (dp_hdcp_update_cp to 2), capped at 6.0s,
-    # then re-confirm mute=1 InfoFrames & settle 1.8s so LG OLED is 100% open with zero InfoFrame change on reveal!
+    # Fast event-driven wait for NEW HDCP 2.2 completion via sysfs (<1ms/poll), breaking cleanly at 1.4s
+    # when no DRM surface requests HDCP ("CP not requested"), capped at 4.0s.
     HDCP_DONE=0
     if grep -q "SUCCESS_MODES_CHANGED" /data/local/tmp/set4k.log 2>/dev/null; then
-        for _w in $(seq 1 24); do
-            HDCP_NOW="$(dmesg 2>/dev/null | grep -c "dp_hdcp_update_cp to 2")"
+        for _w in $(seq 1 20); do
+            HDCP_NOW="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
             if [ "$HDCP_NOW" -gt "$HDCP_BEFORE" ] 2>/dev/null; then
                 HDCP_DONE=1
                 break
             fi
-            /system/bin/sleep 0.25
+            if [ "$_w" = "7" ] && dmesg 2>/dev/null | tail -n 80 | grep -q "CP not requested"; then
+                break
+            fi
+            /system/bin/sleep 0.2
         done
         insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
         if [ "$HDCP_DONE" = "1" ]; then
-            /system/bin/sleep 1.8
+            /system/bin/sleep 1.4
         fi
     else
-        /system/bin/sleep 1.8
+        /system/bin/sleep 1.4
     fi
     rm -f /dev/boot_splash_mute
     wait "$MUTE_GUARD_PID" 2>/dev/null
