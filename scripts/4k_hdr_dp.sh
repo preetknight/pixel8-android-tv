@@ -164,6 +164,10 @@ export BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/
 export LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64"
 app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
 
+# Force Vulkan GPU (CLIENT) composition on SurfaceFlinger to eliminate Tensor G3 Exynos HWC
+# 4K AFBC hardware-overlay (DEVICE/DPP) horizontal static-band corruption during UI crossfades
+service call SurfaceFlinger 1008 i32 1 >/dev/null 2>&1
+
 # If VL605 booted directly into 4K 8-bit without a mode change, trigger a 1-time 10-bit mode bounce behind mute=1
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && \

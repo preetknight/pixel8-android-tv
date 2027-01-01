@@ -310,6 +310,7 @@ static s32 spawn_logcat(s64 *out_pid) {
             "MediaSessionStack:I",
             "MediaCodec:D",
             "CCodec:D",
+            "CCodecBuffers:D",
             "starboard_media:I",
             "ActivityTaskManager:I",
             "SpaLogMetricsProvider:D",
@@ -395,6 +396,8 @@ enum curtain_state {
     CURT_TO_SDR   = 3, /* mute=1 (EOTF=0) sent; holding pure black until TV settles in SDR */
     CURT_TO_PQ    = 4, /* mute=1 (EOTF=2) sent; holding pure black until TV settles in HDR10 */
     CURT_TO_HLG   = 5, /* mute=1 (EOTF=3) sent; holding pure black until TV settles in HLG */
+    CURT_PRE_PQ   = 6, /* dp_hdr_pq mute=1 ALREADY sent at CCodecBuffers; TV switches in parallel while awaiting mode(11) */
+    CURT_PRE_HLG  = 7, /* dp_hdr_hlg mute=1 ALREADY sent at CCodecBuffers; TV switches in parallel while awaiting mode(12) */
 };
 
 /* Global zero-initialized state (.bss) */
@@ -432,12 +435,13 @@ static int g_was_down;
 static s64 g_hotplug_due_ms;
 static s64 g_idle_check_ms;
 static s64 g_spa_focus_due_ms;
+static int g_in_ccodec_out_fmt;
 
 static char g_log_buf[8192];
 static u64 g_log_len;
 
 static void load_cfg(void) {
-    g_enter_ms = 420;
+    g_enter_ms = 350;
     g_exit_ms  = 500;
     char buf[256];
     if (read_small_file("/data/local/tmp/.hdr_cfg", buf, sizeof(buf)) <= 0) return;
@@ -717,13 +721,14 @@ static void start_to_pq(s64 now) {
     if (g_state == ST_PQ && g_curt == CURT_NONE) {
         return;
     }
-    /* Canceling a brief RecriaHdr / false pre-exit while TV is STILL in HDR10 */
-    if (g_state == ST_PQ && (g_curt == CURT_PRE_EXIT || g_curt == CURT_DEB_SDR)) {
+    /* Canceling a brief RecriaHdr / false pre-exit, OR completing parallel pre-enter PQ while TV is ALREADY in HDR10 */
+    if (g_state == ST_PQ && (g_curt == CURT_PRE_EXIT || g_curt == CURT_DEB_SDR || g_curt == CURT_PRE_PQ)) {
         if (now < g_hdr_enter_until_ms) {
-            /* Still inside initial SDR->PQ startup curtain: stay pure black until TV finishes settling */
+            /* Still inside initial SDR->PQ startup curtain: wait ONLY remaining ms until TV finishes settling */
             g_curt = CURT_TO_PQ;
             g_curt_due_ms = g_hdr_enter_until_ms;
         } else {
+            /* TV ALREADY finished HDR10 switch during ExoPlayer buffering -> reveal IMMEDIATELY (0ms extra wait!) */
             apply_pq(0, 1);
             g_curt = CURT_NONE;
             g_curt_due_ms = 0;
@@ -752,7 +757,7 @@ static void start_to_hlg(s64 now) {
     g_hlg_probe_pending = 0;
 
     if (g_state == ST_HLG && g_curt == CURT_NONE) return;
-    if (g_state == ST_HLG && (g_curt == CURT_PRE_EXIT || g_curt == CURT_DEB_SDR)) {
+    if (g_state == ST_HLG && (g_curt == CURT_PRE_EXIT || g_curt == CURT_DEB_SDR || g_curt == CURT_PRE_HLG)) {
         if (now < g_hdr_enter_until_ms) {
             g_curt = CURT_TO_HLG;
             g_curt_due_ms = g_hdr_enter_until_ms;
@@ -807,8 +812,8 @@ static void on_mode_native(s64 now) {
         return;
     }
     load_cfg();
-    int pre_muted = 0;
-    if ((g_state == ST_SDR || g_curt == CURT_TO_SDR) && g_enter_ms > 0) {
+    int pre_muted = (g_curt == CURT_PRE_PQ || g_curt == CURT_PRE_HLG);
+    if (!pre_muted && (g_state == ST_SDR || g_curt == CURT_TO_SDR) && g_enter_ms > 0) {
         apply_sdr(2, 1);
         pre_muted = 1;
     }
@@ -836,6 +841,34 @@ static void on_mode_native(s64 now) {
     (void)now;
 }
 
+static void arm_pre_enter(s64 now, int target_st) {
+    (void)now;
+    if (g_state != ST_SDR || g_curt != CURT_NONE) return;
+    load_cfg();
+    if (g_enter_ms <= 0) return;
+    if (target_st == ST_PQ && (g_edid_hdr_mask & 1)) {
+        /* 1. Latch 0-nit pure black FIRST while still in SDR (zero 1-frame PQ-clipped splash!)
+         * 2. Wait 1 VSYNC (20ms), then send HDR10 PQ InfoFrame IN PARALLEL with buffering -> 0ms extra wait! */
+        apply_sdr(2, 0);
+        sleep_ms(20);
+        apply_pq(1, 0);
+        set_state_file(ST_PQ);
+        s64 t = now_ms();
+        g_hdr_enter_until_ms = t + g_enter_ms;
+        g_curt = CURT_PRE_PQ;
+        g_curt_due_ms = t + 1800;
+    } else if (target_st == ST_HLG && (g_edid_hdr_mask & 2)) {
+        apply_sdr(2, 0);
+        sleep_ms(20);
+        apply_hlg(1, 0);
+        set_state_file(ST_HLG);
+        s64 t = now_ms();
+        g_hdr_enter_until_ms = t + g_enter_ms;
+        g_curt = CURT_PRE_HLG;
+        g_curt_due_ms = t + 1800;
+    }
+}
+
 static void arm_pre_exit(s64 now) {
     (void)now;
     if (g_state != ST_PQ && g_state != ST_HLG) return;
@@ -852,6 +885,11 @@ static void arm_pre_exit(s64 now) {
 static void on_mode_sdr(s64 now) {
     (void)now;
     if (g_state == ST_SDR && g_curt == CURT_NONE) return;
+
+    if (g_curt == CURT_PRE_PQ || g_curt == CURT_PRE_HLG) {
+        commit_to_sdr(now_ms(), 1);
+        return;
+    }
 
     if (g_curt == CURT_PRE_EXIT) {
         /* Pre-exit black curtain is ALREADY down! Immediately send EOTF=0 behind black! */
@@ -929,6 +967,23 @@ static void handle_per_frame_meta(const char *line, s64 now) {
 }
 
 static void process_log_line(const char *line, s64 now) {
+    if (str_find(line, "CCodecBuffers")) {
+        if (str_find(line, "output format changed")) {
+            g_in_ccodec_out_fmt = 1;
+        } else if (g_in_ccodec_out_fmt) {
+            if (str_find(line, "color-transfer = 6")) {
+                g_in_ccodec_out_fmt = 0;
+                if (g_edid_hdr_mask & 1) arm_pre_enter(now, ST_PQ);
+            } else if (str_find(line, "color-transfer = 7")) {
+                g_in_ccodec_out_fmt = 0;
+                if (g_edid_hdr_mask & 2) arm_pre_enter(now, ST_HLG);
+            } else if (str_find(line, "): }")) {
+                g_in_ccodec_out_fmt = 0;
+            }
+        }
+        return;
+    }
+
     if (str_find(line, "HWC2: setLayerPerFrameMetadata key(")) {
         handle_per_frame_meta(line, now);
         return;
@@ -950,7 +1005,11 @@ static void process_log_line(const char *line, s64 now) {
     /* Early HDR exit warning (fires 60-85ms BEFORE SurfaceFlinger switches to mode(7)!) */
     if (str_find(line, "removeSession") ||
         str_find(line, "previous reason: 'manual [ hdr ]'")) {
-        arm_pre_exit(now);
+        if (g_curt == CURT_PRE_PQ || g_curt == CURT_PRE_HLG) {
+            commit_to_sdr(now_ms(), 1);
+        } else {
+            arm_pre_exit(now);
+        }
         return;
     }
 
@@ -976,7 +1035,9 @@ static void process_log_line(const char *line, s64 now) {
     /* Fallback exit when returning directly to launcher */
     if (str_find(line, "Displayed com.preetknight.glasstv") ||
         str_find(line, "Displayed com.techgenius.tvoslauncher")) {
-        if (g_state != ST_SDR && g_curt == CURT_NONE) {
+        if (g_curt == CURT_PRE_PQ || g_curt == CURT_PRE_HLG) {
+            commit_to_sdr(now_ms(), 1);
+        } else if (g_state != ST_SDR && g_curt == CURT_NONE) {
             arm_pre_exit(now);
         }
         return;
@@ -1061,6 +1122,16 @@ static void tick_timers(s64 now) {
             g_curt_due_ms = 0;
         } else if (c == CURT_DEB_SDR) {
             commit_to_sdr(now, 1);
+        } else if (c == CURT_PRE_PQ || c == CURT_PRE_HLG) {
+            /* Safety watchdog: if mode(11)/mode(12) never arrived within 1.8s of CCodecBuffers HDR frame */
+            int sf = get_sf_hdr_mode();
+            if (sf == ST_PQ && (g_edid_hdr_mask & 1)) {
+                start_to_pq(now);
+            } else if (sf == ST_HLG && (g_edid_hdr_mask & 2)) {
+                start_to_hlg(now);
+            } else {
+                commit_to_sdr(now, 1);
+            }
         } else if (c == CURT_PRE_EXIT) {
             /* mode(7) didn't arrive within 260ms of removeSession: check if HDR actually exited */
             int sf = get_sf_hdr_mode();

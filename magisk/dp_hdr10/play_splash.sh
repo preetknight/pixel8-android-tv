@@ -259,6 +259,7 @@ if dp_up; then
         SAVED_LS="$LIVE_LS"
     fi
     app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
+    service call SurfaceFlinger 1008 i32 1 >/dev/null 2>&1
     /system/bin/sleep 0.1
     /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
 fi
