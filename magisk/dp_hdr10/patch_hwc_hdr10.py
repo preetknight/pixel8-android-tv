@@ -56,11 +56,11 @@ PROFILES = {
         "c3": 0x1B3D30, "c3_end": 0x1B3E00,
         "gamut_str": 0x1B3DE0,
         "c4": 0x1B3E00, "c4_end": 0x1B3E70,
-        "c5": 0x1B3E70, "c5_end": 0x1B3EB0,
-        "c6": 0x1B3EB0, "c6_end": 0x1B3EF0,
+        "c5": 0x1B3E70, "c5_end": 0x1B3EC4,
+        "c6": 0x1B3EC4, "c6_end": 0x1B3EF0,
         "helper": 0x1B3EF0, "prop_str": 0x1B3F10,
         "c7": 0x1B3F30, "c7_end": 0x1B3FE8,
-        "c8": 0x1B3FE8, "c8_end": 0x1B4000,
+        "gamut_helper": 0x1B3FE8, "gamut_helper_end": 0x1B4000,
         "plt_prop_get_int32": 0x1ACC10,
         "plt_cm_get_render_intents": 0x1B2808,
         "plt_cm_set_cm_intent": 0x1B2820,
@@ -73,8 +73,6 @@ PROFILES = {
         "ext_set_cm_ri_hook": 0x17A944,
         "ext_set_cm_hook": 0x17A924,
         "get_ct_prop_hook": 0x0B6B14,
-        "dqe_degamma_hook": 0x174C3C,
-        "dqe_degamma_skip": 0x174ED8,
         "ext_hdr_exc": 0x10AAC0,
         "meta_tbz": 0xCB2FC,
     },
@@ -191,7 +189,7 @@ def main() -> None:
     HELPER_ADDR = p["helper"]
     PROP_STR_ADDR = p["prop_str"]
     prop_bytes = b"vendor.display.dp_hdr_mask\x00"
-    cave_end = p["c8_end"] if "c8_end" in p else (p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes)))
+    cave_end = p["gamut_helper_end"] if "gamut_helper_end" in p else (p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes)))
     assert all(b == 0 for b in data[p["c1"] : cave_end]), "Code cave region is not zero!"
     data[PROP_STR_ADDR : PROP_STR_ADDR + len(prop_bytes)] = prop_bytes
 
@@ -401,9 +399,44 @@ def main() -> None:
     data[p["c4"] : p["c4"] + len(c4)] = c4
 
     # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent:
-    #    save raw requested external colorMode -> g_ext_cm (when supported), then map BT2100_PQ(11)/HLG(12) -> NATIVE(0)
+    #    save raw requested external colorMode -> g_ext_cm (when supported), map BT2100_PQ(11)/HLG(12) -> NATIVE(0),
+    #    and optionally map SRGB(7) -> NATIVE(0) when vendor.display.dp_hdr_gamut bit 3 (8) is set (clean 1:1 SDR bypass!).
     data[p["ext_set_cm_ri_hook"] : p["ext_set_cm_ri_hook"] + 4] = b_insn(p["ext_set_cm_ri_hook"], p["c5"])
-    if has_gamut:
+    if has_gamut and "gamut_helper" in p:
+        g_off = p["g_ext_cm"] & 0xFFF
+        c5 = bytearray(
+            asm_at(
+                f"""
+                nop
+                str w1, [x9, #{g_off}]
+                cmp w1, #11
+                b.eq 0f
+                cmp w1, #12
+                b.eq 0f
+                cmp w1, #7
+                b.ne 1f
+                stp x29, x30, [sp, #-32]!
+                stp x0, x2, [sp, #16]
+                nop
+                mov w9, w0
+                ldp x0, x2, [sp, #16]
+                ldp x29, x30, [sp], #32
+                mov w1, #7
+                tbz w9, #3, 1f
+            0:
+                mov w1, wzr
+                mov w2, wzr
+            1:
+                mov w8, #0xe9d0
+                ldr x0, [x0, x8]
+                nop
+                """
+            )
+        )
+        c5[0:4] = adrp_insn(p["c5"], p["g_ext_cm"], 9)
+        assert c5[40:44] == (0xD503201F).to_bytes(4, "little")
+        c5[40:44] = bl_insn(p["c5"] + 40, p["gamut_helper"])
+    elif has_gamut:
         g_off = p["g_ext_cm"] & 0xFFF
         c5 = bytearray(
             asm_at(
@@ -576,34 +609,25 @@ def main() -> None:
         assert data[hook - 4 : hook] == (0xD503245F).to_bytes(4, "little"), f"Missing bti c before 0x{hook:x}"
         data[hook : hook + 4] = b_insn(hook, p["c7"])
 
-    # 6b. gs101::ExynosDisplayDrmInterfaceModule::setDisplayColorSetting:
-    #     Skip DEGAMMA_LUT and GAMMA_LUT (REGAMMA) upload on ExternalDisplay ONLY (mType == 1; PrimaryDisplay untouched).
-    #     Eliminates Google's stock sRGB->2.2 DEGAMMA near-black lift (x=2/1023 -> 93/4095 = +12x grey floor in SDR!)
-    #     cleanly via DRM atomic commit (deg_con=0, reg_con=0) with zero rainbow glitch and zero kernel revert.
-    if "dqe_degamma_hook" in p:
-        dg_hook = p["dqe_degamma_hook"]
-        dg_skip = p["dqe_degamma_skip"]
-        orig_insn = data[dg_hook : dg_hook + 4]
-        assert orig_insn == (0xF9401660).to_bytes(4, "little"), (
-            f"Unexpected insn at 0x{dg_hook:x}: {orig_insn.hex()}"
-        )
-        c8 = bytearray(
+    # 6b. Helper get_dp_hdr_gamut() -> w0 = property_get_int32("vendor.display.dp_hdr_gamut", 0)
+    #     Used by c5 to live-toggle SDR SRGB(7) -> NATIVE(0) bypass via bit 3 (value +8, e.g. 13 = 10b DCI-P3 HDR + 1:1 NATIVE SDR).
+    if "gamut_helper" in p:
+        gh = bytearray(
             asm_at(
                 """
-                ldr x8, [x19, #0x8]
-                ldr w8, [x8, #0xc]
-                cmp w8, #1
+                stp x29, x30, [sp, #-16]!
                 nop
-                ldr x0, [x19, #0x28]
+                mov w1, wzr
                 nop
+                ldp x29, x30, [sp], #16
+                ret
                 """
             )
         )
-        assert len(c8) == 24 and p["c8"] + len(c8) <= p["c8_end"]
-        c8[12:16] = bcond_insn(p["c8"] + 12, dg_skip, 0)  # b.eq dg_skip
-        c8[20:24] = b_insn(p["c8"] + 20, dg_hook + 4)     # b resume PrimaryDisplay
-        data[p["c8"] : p["c8"] + len(c8)] = c8
-        data[dg_hook : dg_hook + 4] = b_insn(dg_hook, p["c8"])
+        assert len(gh) == 24 and p["gamut_helper"] + len(gh) <= p["gamut_helper_end"]
+        gh[4:8] = adr_insn(p["gamut_helper"] + 4, p["gamut_str"], 0)
+        gh[12:16] = bl_insn(p["gamut_helper"] + 12, p["plt_prop_get_int32"])
+        data[p["gamut_helper"] : p["gamut_helper"] + len(gh)] = gh
 
     # 7. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10/HLG video stays 1:1 while SDR UI/subtitles convert cleanly into the active HDR space
