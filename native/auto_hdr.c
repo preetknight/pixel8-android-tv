@@ -665,6 +665,17 @@ static void run_set4k_reconfig(void) {
     run_cmd_wait(argv, envp);
 }
 
+static int is_typec_dp_alt(void) {
+    s64 fd = sys4(SYS_openat, (u64)AT_FDCWD,
+                  (u64)"/sys/bus/typec/drivers/typec_displayport/port0-partner.0/uevent",
+                  O_RDONLY | O_CLOEXEC, 0);
+    if (fd >= 0) {
+        sys1(SYS_close, (u64)fd);
+        return 1;
+    }
+    return 0;
+}
+
 static void sync_edid_hdr_mask(int allow_hotplug_bounce) {
     int frl = 0;
     int m = read_edid_caps(&frl);
@@ -676,12 +687,14 @@ static void sync_edid_hdr_mask(int allow_hotplug_bounce) {
 
     int target_bpc = compute_target_bpc(frl, !allow_hotplug_bounce);
     int bpc_changed = apply_dp_bpc(target_bpc);
+    int mask_changed = (prev >= 0 && m != prev);
 
-    if (allow_hotplug_bounce && ((prev >= 0 && m != prev) || bpc_changed)) {
-        /* Switched between HDR TV and SDR-only TV, or between HDMI 2.0 (8b) and HDMI 2.1 FRL (10b):
-         * bounce HPD once so DP retrains at the exact matching bpc and SurfaceFlinger re-queries HWC
-         * getColorModes/getHdrCapabilities for the newly attached TV's real EDID capabilities!
-         */
+    /* Skip raw soft HPD bounce on VIA VL605 (port0-partner.0 + 10-bit) when only bpc changed:
+     * play_splash.sh / 4k_hdr_dp.sh handle VL605 10-bit lock via clean PD Alt Mode reset + --bounce-10b,
+     * whereas an unmuted soft HPD toggle can trigger an EQ-fallback cascade on VL605.
+     */
+    if (allow_hotplug_bounce && (mask_changed || (bpc_changed && !(target_bpc == 10 && is_typec_dp_alt())))) {
+        apply_sdr(2, 0);
         write_sysfs("/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd", "0");
         sleep_ms(700);
         write_sysfs("/sys/devices/platform/110f0000.drmdp/drm-displayport/hpd", "1");
@@ -1189,14 +1202,23 @@ static void c_main(u64 *sp) {
     char **argv = (char **)(sp + 1);
 
     /* Fast one-shot boot helper: `auto_hdr --sync-edid` parses TV EDID, sets vendor.display.dp_hdr_mask,
-     * and auto-configures dp_bpc (10 for HDMI 2.1 FRL TV + FEC/DSC cable, 8 for HDMI 2.0 TMDS). */
+     * and auto-configures dp_bpc (10 for HDMI 2.1 FRL TV, 8 for HDMI 2.0 TMDS). When called early at boot
+     * before DP HPD (EDID unreadable), preserve post-fs-data's seeded dp_bpc instead of clobbering it to 8! */
     if (argc >= 2 && argv[1] && str_find(argv[1], "--sync-edid")) {
         int frl = 0;
         int m = read_edid_caps(&frl);
-        if (m < 0) m = 3;
+        int edid_ok = (m >= 0);
+        if (!edid_ok) m = 3;
         set_dp_hdr_mask_prop(m);
-        int bpc = compute_target_bpc(frl, 1);
-        int chg = apply_dp_bpc(bpc);
+        int bpc;
+        int chg = 0;
+        if (edid_ok) {
+            bpc = compute_target_bpc(frl, 1);
+            chg = apply_dp_bpc(bpc);
+        } else {
+            u32 cur = read_sysfs_u32("/sys/module/exynos_drm/parameters/dp_bpc");
+            bpc = (cur == 10U) ? 10 : 8;
+        }
         char out[40] = "edid_hdr_mask=0 frl=0 bpc=08 chg=0\n";
         out[14] = (char)('0' + (m & 3));
         out[20] = (char)('0' + (frl & 7));

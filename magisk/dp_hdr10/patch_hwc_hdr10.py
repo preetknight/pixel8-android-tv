@@ -49,13 +49,17 @@ PROFILES = {
     0x12FC30: {
         "name": "CP4A.261205.008.B2",
         "rx_new_sz": 0x130000,
+        "rw_vaddr": 0x1C0000, "rw_old_memsz": 0x33700, "rw_new_memsz": 0x33710,
+        "g_ext_cm": 0x1F3700,
         "c1": 0x1B3C40, "c1_end": 0x1B3CA0,
         "c2": 0x1B3CA0, "c2_end": 0x1B3D30,
         "c3": 0x1B3D30, "c3_end": 0x1B3E00,
+        "gamut_str": 0x1B3DE0,
         "c4": 0x1B3E00, "c4_end": 0x1B3E70,
         "c5": 0x1B3E70, "c5_end": 0x1B3EB0,
         "c6": 0x1B3EB0, "c6_end": 0x1B3EF0,
         "helper": 0x1B3EF0, "prop_str": 0x1B3F10,
+        "c7": 0x1B3F30, "c7_end": 0x1B4000,
         "plt_prop_get_int32": 0x1ACC10,
         "plt_cm_get_render_intents": 0x1B2808,
         "plt_cm_set_cm_intent": 0x1B2820,
@@ -67,6 +71,7 @@ PROFILES = {
         "ext_get_ri_hook": 0x17A934,
         "ext_set_cm_ri_hook": 0x17A944,
         "ext_set_cm_hook": 0x17A924,
+        "get_ct_prop_hook": 0x0B6B14,
         "ext_hdr_exc": 0x10AAC0,
         "meta_tbz": 0xCB2FC,
     },
@@ -107,6 +112,26 @@ def bl_insn(src: int, dst: int) -> bytes:
     return (0x94000000 | imm26).to_bytes(4, "little")
 
 
+def adrp_insn(src_pc: int, target_va: int, rd: int) -> bytes:
+    page_diff = ((target_va & ~0xFFF) - (src_pc & ~0xFFF)) >> 12
+    assert -(1 << 20) <= page_diff < (1 << 20)
+    imm = page_diff & 0x1FFFFF
+    immlo = imm & 0x3
+    immhi = (imm >> 2) & 0x7FFFF
+    word = 0x90000000 | (immlo << 29) | (immhi << 5) | (rd & 0x1F)
+    return word.to_bytes(4, "little")
+
+
+def adr_insn(src_pc: int, target_va: int, rd: int) -> bytes:
+    diff = target_va - src_pc
+    assert -(1 << 20) <= diff < (1 << 20)
+    imm = diff & 0x1FFFFF
+    immlo = imm & 0x3
+    immhi = (imm >> 2) & 0x7FFFF
+    word = 0x10000000 | (immlo << 29) | (immhi << 5) | (rd & 0x1F)
+    return word.to_bytes(4, "little")
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         print(f"Usage: {sys.argv[0]} <stock_libexynosdisplay.so> <patched_libexynosdisplay.so>")
@@ -135,12 +160,28 @@ def main() -> None:
             print(f"Detected {p['name']}; bumped RX PT_LOAD filesz/memsz -> 0x{p['rx_new_sz']:x}")
     assert p is not None, "RX PT_LOAD segment at 0x84000 not found"
 
+    has_gamut = "g_ext_cm" in p
+    if has_gamut:
+        bumped_bss = False
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            p_type, _flags, _off, p_vaddr, _paddr, _p_filesz, p_memsz, _align = struct.unpack_from(
+                "<IIQQQQQQ", data, off
+            )
+            if p_type == 1 and p_vaddr == p["rw_vaddr"]:
+                assert p_memsz == p["rw_old_memsz"], f"Unexpected RW memsz 0x{p_memsz:x}"
+                struct.pack_into("<Q", data, off + 40, p["rw_new_memsz"])
+                bumped_bss = True
+                print(f"Bumped RW PT_LOAD memsz 0x{p_memsz:x} -> 0x{p['rw_new_memsz']:x} for g_ext_cm @ 0x{p['g_ext_cm']:x}")
+        assert bumped_bss, "RW PT_LOAD segment for g_ext_cm not found"
+
     # Helper: get_dp_hdr_mask() -> w0 = property_get_int32("vendor.display.dp_hdr_mask", 3) & 3
     # bit 0 = HDR10 PQ, bit 1 = HLG, 0 = SDR-only TV (forces automatic SurfaceFlinger HDR->SDR tone-mapping!)
     HELPER_ADDR = p["helper"]
     PROP_STR_ADDR = p["prop_str"]
     prop_bytes = b"vendor.display.dp_hdr_mask\x00"
-    assert all(b == 0 for b in data[p["c1"] : PROP_STR_ADDR + len(prop_bytes)]), "Code cave region is not zero!"
+    cave_end = p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes))
+    assert all(b == 0 for b in data[p["c1"] : cave_end]), "Code cave region is not zero!"
     data[PROP_STR_ADDR : PROP_STR_ADDR + len(prop_bytes)] = prop_bytes
 
     helper = bytearray(
@@ -349,64 +390,193 @@ def main() -> None:
     data[p["c4"] : p["c4"] + len(c4)] = c4
 
     # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent:
-    #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
+    #    save raw requested external colorMode -> g_ext_cm (when supported), then map BT2100_PQ(11)/HLG(12) -> NATIVE(0)
     data[p["ext_set_cm_ri_hook"] : p["ext_set_cm_ri_hook"] + 4] = b_insn(p["ext_set_cm_ri_hook"], p["c5"])
-    c5 = bytearray(
-        asm_at(
-            """
-            cmp w1, #11
-            b.eq 0f
-            cmp w1, #12
-            b.ne 1f
-        0:
-            mov w1, wzr
-            mov w2, wzr
-        1:
-            mov w8, #0xe9d0
-            ldr x0, [x0, x8]
-            nop
-            """
+    if has_gamut:
+        g_off = p["g_ext_cm"] & 0xFFF
+        c5 = bytearray(
+            asm_at(
+                f"""
+                nop
+                str w1, [x9, #{g_off}]
+                cmp w1, #11
+                b.eq 0f
+                cmp w1, #12
+                b.ne 1f
+            0:
+                mov w1, wzr
+                mov w2, wzr
+            1:
+                mov w8, #0xe9d0
+                ldr x0, [x0, x8]
+                nop
+                """
+            )
         )
-    )
+        c5[0:4] = adrp_insn(p["c5"], p["g_ext_cm"], 9)
+    else:
+        c5 = bytearray(
+            asm_at(
+                """
+                cmp w1, #11
+                b.eq 0f
+                cmp w1, #12
+                b.ne 1f
+            0:
+                mov w1, wzr
+                mov w2, wzr
+            1:
+                mov w8, #0xe9d0
+                ldr x0, [x0, x8]
+                nop
+                """
+            )
+        )
     c5[-4:] = b_insn(p["c5"] + len(c5) - 4, p["plt_cm_set_cm_intent"])
     assert p["c5"] + len(c5) <= p["c5_end"]
     data[p["c5"] : p["c5"] + len(c5)] = c5
 
     # 5. gs101::ExynosExternalDisplayModule::setColorMode:
-    #    map BT2100_PQ(11) and BT2100_HLG(12) -> NATIVE(0) passthrough
+    #    save raw requested external colorMode -> g_ext_cm (when supported), then map BT2100_PQ(11)/HLG(12) -> NATIVE(0)
     data[p["ext_set_cm_hook"] : p["ext_set_cm_hook"] + 4] = b_insn(p["ext_set_cm_hook"], p["c6"])
-    c6 = bytearray(
-        asm_at(
-            """
-            cmp w1, #11
-            b.eq 0f
-            cmp w1, #12
-            b.ne 1f
-        0:
-            mov w1, wzr
-        1:
-            mov w8, #0xe9d0
-            ldr x0, [x0, x8]
-            nop
-            """
+    if has_gamut:
+        g_off = p["g_ext_cm"] & 0xFFF
+        c6 = bytearray(
+            asm_at(
+                f"""
+                nop
+                str w1, [x9, #{g_off}]
+                cmp w1, #11
+                b.eq 0f
+                cmp w1, #12
+                b.ne 1f
+            0:
+                mov w1, wzr
+            1:
+                mov w8, #0xe9d0
+                ldr x0, [x0, x8]
+                nop
+                """
+            )
         )
-    )
+        c6[0:4] = adrp_insn(p["c6"], p["g_ext_cm"], 9)
+    else:
+        c6 = bytearray(
+            asm_at(
+                """
+                cmp w1, #11
+                b.eq 0f
+                cmp w1, #12
+                b.ne 1f
+            0:
+                mov w1, wzr
+            1:
+                mov w8, #0xe9d0
+                ldr x0, [x0, x8]
+                nop
+                """
+            )
+        )
     c6[-4:] = b_insn(p["c6"] + len(c6) - 4, p["plt_cm_set_cm"])
     assert p["c6"] + len(c6) <= p["c6_end"]
     data[p["c6"] : p["c6"] + len(c6)] = c6
 
-    # 6. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
+    # 6. ExynosDisplay::getClientTargetProperty (live-switchable FP32 GPU HDR gamut conversion):
+    #    Reads vendor.display.dp_hdr_gamut on ExternalDisplay ONLY (internal display untouched; default 0 = stock BT.2020):
+    #      bits[1:0]: 0=BT.2020 (stock), 1=DCI-P3 PQ/HLG (for VIA VL605 + OLED Native), 2=BT.709 PQ/HLG
+    #      bit[2] (4): 0=RGBA_8888 (1), 4=RGBA_1010102 (43)
+    if has_gamut:
+        gamut_bytes = b"vendor.display.dp_hdr_gamut\x00"
+        assert p["c3"] + len(c3) <= p["gamut_str"]
+        assert p["gamut_str"] + len(gamut_bytes) <= p["c3_end"]
+        data[p["gamut_str"] : p["gamut_str"] + len(gamut_bytes)] = gamut_bytes
+
+        g_off = p["g_ext_cm"] & 0xFFF
+        c7 = bytearray(
+            asm_at(
+                f"""
+                ldr w8, [x0, #0xc]
+                cmp w8, #1
+                b.ne default_ret
+                stp x29, x30, [sp, #-32]!
+                stp x1, x2, [sp, #16]
+                nop
+                mov w1, wzr
+                nop
+                ldp x1, x2, [sp, #16]
+                ldp x29, x30, [sp], #32
+                cbz w0, default_ret
+                nop
+                ldr w9, [x8, #{g_off}]
+                cmp w9, #11
+                b.eq is_pq
+                cmp w9, #12
+                b.eq is_hlg
+                tbz w0, #2, default_ret
+                mov w8, #1
+                movz w9, #0x0881, lsl #16
+                b store_ret
+            is_pq:
+                movz w10, #0x09C0, lsl #16
+                b pick_gamut
+            is_hlg:
+                movz w10, #0x0A00, lsl #16
+            pick_gamut:
+                and w11, w0, #3
+                movz w9, #0x0006, lsl #16
+                cmp w11, #1
+                b.ne chk_709
+                movz w9, #0x000A, lsl #16
+                b combine_ds
+            chk_709:
+                cmp w11, #2
+                b.ne combine_ds
+                movz w9, #0x0001, lsl #16
+            combine_ds:
+                orr w9, w10, w9
+                mov w8, #1
+                mov w10, #43
+                tst w0, #4
+                csel w8, w10, w8, ne
+            store_ret:
+                stp w8, w9, [x1]
+                cbz x2, ret_ok
+                str wzr, [x2]
+            ret_ok:
+                mov w0, wzr
+                ret
+            default_ret:
+                mov w8, #1
+                mov w9, wzr
+                b store_ret
+                """
+            )
+        )
+        assert p["c7"] + len(c7) <= p["c7_end"]
+        assert c7[20:24] == (0xD503201F).to_bytes(4, "little")
+        assert c7[28:32] == (0xD503201F).to_bytes(4, "little")
+        assert c7[44:48] == (0xD503201F).to_bytes(4, "little")
+        c7[20:24] = adr_insn(p["c7"] + 20, p["gamut_str"], 0)
+        c7[28:32] = bl_insn(p["c7"] + 28, p["plt_prop_get_int32"])
+        c7[44:48] = adrp_insn(p["c7"] + 44, p["g_ext_cm"], 8)
+        data[p["c7"] : p["c7"] + len(c7)] = c7
+
+        hook = p["get_ct_prop_hook"]
+        assert data[hook - 4 : hook] == (0xD503245F).to_bytes(4, "little"), f"Missing bti c before 0x{hook:x}"
+        data[hook : hook + 4] = b_insn(hook, p["c7"])
+
+    # 7. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10/HLG video stays 1:1 while SDR UI/subtitles convert cleanly into the active HDR space
-    c7 = asm_at(
+    hdr_exc = asm_at(
         """
         bti c
         mov w0, #1
         ret
         """
     )
-    data[p["ext_hdr_exc"] : p["ext_hdr_exc"] + len(c7)] = c7
+    data[p["ext_hdr_exc"] : p["ext_hdr_exc"] + len(hdr_exc)] = hdr_exc
 
-    # 7. ExynosLayer::setLayerPerFrameMetadata: always emit HWC2 per-frame HDR10 metadata log
+    # 8. ExynosLayer::setLayerPerFrameMetadata: always emit HWC2 per-frame HDR10 metadata log
     # (SMPTE 2086 mastering primaries/luminance + CTA-861.3 MaxCLL/MaxFALL; cached by SurfaceFlinger so only fires on change)
     assert struct.unpack_from("<I", data, p["meta_tbz"])[0] == 0x36500128, (
         f"Unexpected instruction at 0x{p['meta_tbz']:x}"

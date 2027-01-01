@@ -46,7 +46,7 @@ touch /dev/boot_splash_active /dev/boot_splash_mute
         [ ! -f /dev/boot_splash_mute ] && exit 0
         if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
            [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
-            insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
+            /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
         fi
         sleep 0.25
     done
@@ -95,11 +95,28 @@ if [ -x /data/local/tmp/auto_hdr ]; then
     /data/local/tmp/auto_hdr --sync-edid >/dev/null 2>&1
 fi
 # Pre-unlock 10-bit BPC on VIA Labs VL605 (EDID Byte 20=8bpc) BEFORE Set4KHDR switches 1080p -> 4K@59.94Hz;
-# if VL605 trained below HBR3 (lnk != 1e/4), perform up to 3 clean USB-C PD DP Alt Mode resets behind mute=1!
+# if HPD is up while SurfaceFlinger is mid-modeset (dp_disable briefly sets link_status=0 for ~20ms),
+# wait briefly for link_status=1 so we never miss the VL605 HBR3 PD recovery or gamut detection!
+if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ]; then
+    for _ls in $(seq 1 20); do
+        [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && break
+        /system/bin/sleep 0.1
+    done
+fi
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     BOOT_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+    # Auto-select HDR10/HLG GPU ClientTarget gamut:
+    # VL605 PCON ignores AVI BT.2020 colorimetry (and Tensor G3 lacks MSA MISC1[6]), so enable exact FP32 GPU
+    # DCI-P3 ST.2084 PQ/HLG (mode=1) for VL605 while keeping stock BT.2020 (mode=0) on all other adapters.
+    if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
+        setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
+    elif echo "$BOOT_SDR" | grep -q "Full-VL605"; then
+        setprop vendor.display.dp_hdr_gamut 1 2>/dev/null
+    else
+        setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
+    fi
     if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
        echo "$BOOT_SDR" | grep -q "Full-VL605" && \
        ! echo "$BOOT_SDR" | grep -q "lnk=1e/4" && \
@@ -115,8 +132,18 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
                 /system/bin/sleep 0.15
             done
             /system/bin/sleep 0.4
-            insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
-            dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "lnk=1e/4" && break
+            /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+            if dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "lnk=1e/4"; then
+                for _e in $(seq 1 15); do
+                    EXT_IDS="$(cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED --type external -i 2>/dev/null)"
+                    [ -n "$EXT_IDS" ] && break
+                    /system/bin/sleep 0.15
+                done
+                for ext_id in $EXT_IDS; do
+                    cmd display enable-display "$ext_id" >/dev/null 2>&1
+                done
+                break
+            fi
         done
     fi
 fi
@@ -130,7 +157,7 @@ app_process /system/bin Set4KHDR >/data/local/tmp/set4k.log 2>&1
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ]; then
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     if dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1 | grep -q "8b-Full-VL605.*lnk=1e/4"; then
         app_process /system/bin Set4KHDR --bounce-10b >>/data/local/tmp/set4k.log 2>&1
         sleep 0.4
@@ -157,7 +184,7 @@ BOOTCLASSPATH="$KEEP_CP" nohup app_process /system/bin Keep4KHDR --skip-first-hd
 #    so LG OLED locks 4K@59.94Hz + SDP v1.3 AVI + HDCP 2.2 in ONE single handshake (zero mid-animation re-blank when mute=0 lifts!).
 if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
     if [ -z "$SAVED_LS" ] || [ "$SAVED_LS" = "1" ]; then SAVED_LS="2"; fi
     # Fast event-driven wait for NEW HDCP 2.2 completion via sysfs (<1ms/poll), breaking cleanly at 1.4s
@@ -175,7 +202,7 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
             fi
             /system/bin/sleep 0.2
         done
-        insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+        /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
         if [ "$HDCP_DONE" = "1" ]; then
             /system/bin/sleep 0.7
         fi
@@ -197,9 +224,9 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     if [ -f /data/adb/modules/dp_hdr10/boot_chime.wav ]; then
         ( app_process /system/bin Set4KHDR --play-wav /data/adb/modules/dp_hdr10/boot_chime.wav >/dev/null 2>&1 & )
     fi
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
     /system/bin/sleep 5.4
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
     setprop service.bootanim.exit 1 2>/dev/null
     /system/bin/sleep 0.3
     LIVE_LS="$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayViewport{type=EXTERNAL,[^}]*displayId=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
@@ -208,7 +235,7 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     fi
     app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
     /system/bin/sleep 0.1
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
 else
     rm -f /dev/boot_splash_mute
 fi

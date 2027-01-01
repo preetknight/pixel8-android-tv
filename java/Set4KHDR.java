@@ -66,7 +66,7 @@ public class Set4KHDR {
                 int w = mc.getDeclaredField("width").getInt(m);
                 int h = mc.getDeclaredField("height").getInt(m);
                 if (fallback < 0) fallback = id;
-                if (w == 3840 && h == 2160) return id; // Prefer 4K@60Hz <-> 4K@59.94Hz seamless bounce
+                if (w == 1920 && h == 1080) return id; // Force genuine DRM modeset (1080p -> 4K) so exynos-drmdp re-applies 10-bit bpc!
             }
             return fallback;
         } catch (Throwable t) {
@@ -289,7 +289,7 @@ public class Set4KHDR {
                             Array.set(specsArray, 0, specs);
                             Object r1 = setSpecs.invoke(null, token, specsArray);
                             System.out.println("bounce-10b step1 (mode " + altMode + ") result: " + r1);
-                            Thread.sleep(350);
+                            Thread.sleep(550);
                             specs = getSpecs.invoke(null, token);
                             defaultModeField.setInt(specs, targetMode);
                             tokenField.set(specs, token);

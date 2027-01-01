@@ -38,7 +38,7 @@ HDCP_BEFORE="$(cat "$HDCP_CNT" 2>/dev/null || echo 0)"
     for _i in $(seq 1 80); do
         [ ! -f /dev/boot_splash_mute ] && exit 0
         if dp_up; then
-            insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
+            /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 2>/dev/null
         fi
         sleep 0.2
     done
@@ -102,8 +102,17 @@ if [ "$MODE" = "--hotplug" ]; then
     # a clean USB-C PD DP Alt Mode Exit/Enter reset behind the black curtain recovers HBR3 (lnk=1e/4)
     # without touching USB PD charging, then unlocks 10-bit FRL (RGB 10B 4L8) cleanly!
     echo sdr > /data/local/tmp/.hdr_state 2>/dev/null
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
+    # Auto-select HDR10/HLG GPU ClientTarget gamut on every cable/adapter hotplug:
+    # VL605 -> mode=1 (FP32 GPU DCI-P3 ST.2084 PQ/HLG), all other adapters -> mode=0 (stock BT.2020)
+    if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
+        setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
+    elif echo "$LAST_SDR" | grep -q "Full-VL605"; then
+        setprop vendor.display.dp_hdr_gamut 1 2>/dev/null
+    else
+        setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
+    fi
     DP_ALT_DEV="port0-partner.0"
     DP_ALT_DRV="/sys/bus/typec/drivers/typec_displayport"
     if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
@@ -124,7 +133,7 @@ if [ "$MODE" = "--hotplug" ]; then
             done
             dp_up || exit 0
             /system/bin/sleep 0.4
-            insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+            /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
             LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
             if echo "$LAST_SDR" | grep -q "lnk=1e/4"; then
                 for _e in $(seq 1 15); do
@@ -138,7 +147,7 @@ if [ "$MODE" = "--hotplug" ]; then
                 done
                 app_process /system/bin Set4KHDR >/dev/null 2>&1
                 /system/bin/sleep 0.4
-                insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+                /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
                 LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
                 break
             fi
@@ -158,7 +167,7 @@ if [ "$MODE" = "--hotplug" ]; then
        echo "$LAST_SDR" | grep -q "8b-Full-VL605.*lnk=1e/4"; then
         app_process /system/bin Set4KHDR --bounce-10b >/dev/null 2>&1
         /system/bin/sleep 0.4
-        insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+        /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     fi
 
     # Fast zero-overhead wait for HDCP 2.2 completion via sysfs (<1ms/poll instead of scanning full dmesg!).
@@ -178,7 +187,7 @@ if [ "$MODE" = "--hotplug" ]; then
         /system/bin/sleep 0.2
     done
     dp_up || exit 0
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     if [ "$HDCP_DONE" = "1" ]; then
         for _u in $(seq 1 7); do
             dp_up || exit 0
@@ -188,7 +197,7 @@ if [ "$MODE" = "--hotplug" ]; then
 else
     dp_up || exit 0
     SAVED_LS="$(dumpsys SurfaceFlinger 2>/dev/null | awk '/toInternalDisplay=false/{match($0,/layerStack=[0-9]+/); print substr($0,RSTART+11,RLENGTH-11); exit}')"
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
     /system/bin/sleep 0.15
 fi
 
@@ -218,7 +227,7 @@ dp_up || exit 0
 if [ -f "$CHIME_WAV" ]; then
     ( app_process /system/bin Set4KHDR --play-wav "$CHIME_WAV" >/dev/null 2>&1 & )
 fi
-insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
+/system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 2>/dev/null
 
 # Play full animation (abort immediately if cable unplugged mid-splash!)
 for _p in $(seq 1 10); do
@@ -229,7 +238,7 @@ for _p in $(seq 1 10); do
 done
 
 # Silky 50ms fade-out -> zero-blink live layerStack restore -> 132ms Cinema Fade directly into launcher
-insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
+/system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=2 fade=1 2>/dev/null
 setprop service.bootanim.exit 1 2>/dev/null
 /system/bin/sleep 0.3
 if dp_up; then
@@ -241,5 +250,5 @@ if dp_up; then
     fi
     app_process /system/bin Set4KHDR --restore-ls "$SAVED_LS" >/dev/null 2>&1
     /system/bin/sleep 0.1
-    insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
+    /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=0 fade=1 2>/dev/null
 fi

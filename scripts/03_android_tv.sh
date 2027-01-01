@@ -18,8 +18,12 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
 done
 sleep 3
 
-# 2. Disable lock screen & dismiss keyguard
+# 2. Disable lock screen; wait up to 20s for Google Pixel TV boot splash to finish before keyevents / wm calls
 locksettings set-disabled true
+for _bs in $(seq 1 40); do
+    [ ! -f /dev/boot_splash_active ] && break
+    sleep 0.5
+done
 cmd window dismiss-keyguard
 input keyevent 82
 input keyevent 3
@@ -217,6 +221,7 @@ while true; do
         echo sink > /sys/class/typec/port0/port_type 2>/dev/null
         sleep 4
         if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null)" = "1" ] && \
+           [ ! -d /sys/bus/typec/drivers/typec_displayport/port0-partner.0 ] && \
            ! dumpsys SurfaceFlinger --displays 2>/dev/null | grep -q "activeMode=.*resolution=3840x2160"; then
             echo 0 > /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
             sleep 1
