@@ -107,15 +107,22 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
    [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/link_status 2>/dev/null)" = "1" ]; then
     /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     BOOT_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
-    # Auto-select HDR10/HLG GPU ClientTarget gamut:
-    # VL605 PCON ignores AVI BT.2020 colorimetry (and Tensor G3 lacks MSA MISC1[6]), so enable exact FP32 GPU
-    # 10-bit RGBA_1010102 DCI-P3 ST.2084 PQ/HLG (mode=5) for VL605 while keeping stock BT.2020 (mode=0) on all other adapters.
+    # Auto-select HDR10/HLG GPU ClientTarget gamut + 1:1 SDR bypass:
+    # VL605 -> mode=13 (10-bit RGBA_1010102 DCI-P3 PQ/HLG + 1:1 NATIVE SDR deg=0); non-VL605 -> mode=0 (stock BT.2020).
+    PREV_GAMUT="$(getprop vendor.display.dp_hdr_gamut 2>/dev/null)"
     if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
-        setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
+        TARGET_GAMUT="$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)"
     elif echo "$BOOT_SDR" | grep -q "Full-VL605"; then
-        setprop vendor.display.dp_hdr_gamut 5 2>/dev/null
+        TARGET_GAMUT="13"
     else
-        setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
+        TARGET_GAMUT="0"
+    fi
+    setprop vendor.display.dp_hdr_gamut "$TARGET_GAMUT" 2>/dev/null
+    echo "$TARGET_GAMUT" > /data/local/tmp/.last_dp_hdr_gamut 2>/dev/null
+    if [ "$PREV_GAMUT" != "$TARGET_GAMUT" ]; then
+        BOOTCLASSPATH="$BOOTCLASSPATH:/system/framework/services.jar:/data/local/tmp/set_4k_hdr.dex" \
+        LD_LIBRARY_PATH="/system/lib64:/apex/com.android.adbd/lib64" \
+        app_process /system/bin Set4KHDR --refresh-cm >/dev/null 2>&1
     fi
     if [ "$(cat /sys/module/exynos_drm/parameters/dp_bpc 2>/dev/null)" = "10" ] && \
        echo "$BOOT_SDR" | grep -q "Full-VL605" && \

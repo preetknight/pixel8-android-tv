@@ -51,16 +51,17 @@ PROFILES = {
         "rx_new_sz": 0x130000,
         "rw_vaddr": 0x1C0000, "rw_old_memsz": 0x33700, "rw_new_memsz": 0x33710,
         "g_ext_cm": 0x1F3700,
-        "c1": 0x1B3C40, "c1_end": 0x1B3CA0,
-        "c2": 0x1B3CA0, "c2_end": 0x1B3D30,
-        "c3": 0x1B3D30, "c3_end": 0x1B3E00,
-        "gamut_str": 0x1B3DE0,
-        "c4": 0x1B3E00, "c4_end": 0x1B3E70,
-        "c5": 0x1B3E70, "c5_end": 0x1B3EC4,
-        "c6": 0x1B3EC4, "c6_end": 0x1B3EF0,
-        "helper": 0x1B3EF0, "prop_str": 0x1B3F10,
-        "c7": 0x1B3F30, "c7_end": 0x1B3FE8,
-        "gamut_helper": 0x1B3FE8, "gamut_helper_end": 0x1B4000,
+        "c1": 0x1B3C30, "c1_end": 0x1B3C7C,
+        "c2": 0x1B3C7C, "c2_end": 0x1B3CFC,
+        "c3": 0x1B3CFC, "c3_end": 0x1B3DA0,
+        "c4": 0x1B3DA0, "c4_end": 0x1B3E00,
+        "c5": 0x1B3E00, "c5_end": 0x1B3E54,
+        "c6": 0x1B3E54, "c6_end": 0x1B3E80,
+        "helper": 0x1B3E80, "prop_str": 0x1B3EA0,
+        "gamut_str": 0x1B3EBC,
+        "gamut_helper": 0x1B3ED8, "gamut_helper_end": 0x1B3EF0,
+        "c7": 0x1B3EF0, "c7_end": 0x1B3FA8,
+        "c8_check": 0x1B3FA8, "c8_log": 0x1B3FDC, "c8_end": 0x1B4000,
         "plt_prop_get_int32": 0x1ACC10,
         "plt_cm_get_render_intents": 0x1B2808,
         "plt_cm_set_cm_intent": 0x1B2820,
@@ -73,6 +74,7 @@ PROFILES = {
         "ext_set_cm_ri_hook": 0x17A944,
         "ext_set_cm_hook": 0x17A924,
         "get_ct_prop_hook": 0x0B6B14,
+        "cm_cmp_hook": 0x16E884, "cm_skip_dst": 0x16E8C8, "cm_log_hook": 0x16E8AC,
         "ext_hdr_exc": 0x10AAC0,
         "meta_tbz": 0xCB2FC,
     },
@@ -189,7 +191,7 @@ def main() -> None:
     HELPER_ADDR = p["helper"]
     PROP_STR_ADDR = p["prop_str"]
     prop_bytes = b"vendor.display.dp_hdr_mask\x00"
-    cave_end = p["gamut_helper_end"] if "gamut_helper_end" in p else (p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes)))
+    cave_end = p["c8_end"] if "c8_end" in p else (p["gamut_helper_end"] if "gamut_helper_end" in p else (p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes))))
     assert all(b == 0 for b in data[p["c1"] : cave_end]), "Code cave region is not zero!"
     data[PROP_STR_ADDR : PROP_STR_ADDR + len(prop_bytes)] = prop_bytes
 
@@ -531,8 +533,7 @@ def main() -> None:
     #      bit[2] (4): 0=RGBA_8888 (1), 4=RGBA_1010102 (43)
     if has_gamut:
         gamut_bytes = b"vendor.display.dp_hdr_gamut\x00"
-        assert p["c3"] + len(c3) <= p["gamut_str"]
-        assert p["gamut_str"] + len(gamut_bytes) <= p["c3_end"]
+        assert all(b == 0 for b in data[p["gamut_str"] : p["gamut_str"] + len(gamut_bytes)]), "gamut_str region not zero!"
         data[p["gamut_str"] : p["gamut_str"] + len(gamut_bytes)] = gamut_bytes
 
         g_off = p["g_ext_cm"] & 0xFFF
@@ -628,6 +629,75 @@ def main() -> None:
         gh[4:8] = adr_insn(p["gamut_helper"] + 4, p["gamut_str"], 0)
         gh[12:16] = bl_insn(p["gamut_helper"] + 12, p["plt_prop_get_int32"])
         data[p["gamut_helper"] : p["gamut_helper"] + len(gh)] = gh
+
+    # 6c. gs101::ColorManager::setColorModeWithRenderIntent:
+    #     On ExternalDisplay (mType == 1), detect changes using raw requested g_ext_cm vs g_ext_cm_prev
+    #     so mapping BOTH SRGB(7) -> NATIVE(0) and BT2100_PQ(11)/HLG(12) -> NATIVE(0) STILL triggers
+    #     setGeometryChanged(0x4000000) (instant ClientTarget reallocation) and logs the TRUE raw mode
+    #     (mode(11)/mode(12)/mode(7)) for zero-latency auto_hdr switching!
+    if "cm_cmp_hook" in p:
+        g_off = p["g_ext_cm"] & 0xFFF
+        gp_off = (p["g_ext_cm"] + 4) & 0xFFF
+        cm_cmp = p["cm_cmp_hook"]
+        cm_skip = p["cm_skip_dst"]
+        cm_log = p["cm_log_hook"]
+        assert data[cm_cmp : cm_cmp + 4] == (0x6B14013F).to_bytes(4, "little"), "Unexpected insn at cm_cmp_hook"
+        assert data[cm_log : cm_log + 4] == (0x2A1403E5).to_bytes(4, "little"), "Unexpected insn at cm_log_hook"
+
+        c8_chk = bytearray(
+            asm_at(
+                f"""
+                ldr w10, [x8, #0xc]
+                cmp w10, #1
+                b.ne prim_chk
+                nop
+                ldr w10, [x12, #{g_off}]
+                ldr w11, [x12, #{gp_off}]
+                str w10, [x12, #{gp_off}]
+                cmp w11, w10
+                b.ne do_log
+                nop
+            do_log:
+                nop
+            prim_chk:
+                cmp w9, w20
+                nop
+                """
+            )
+        )
+        assert len(c8_chk) == 52 and p["c8_check"] + len(c8_chk) <= p["c8_log"]
+        for off in (12, 36, 40, 48):
+            assert c8_chk[off : off + 4] == (0xD503201F).to_bytes(4, "little"), f"Expected nop at {off}"
+        c8_chk[12:16] = adrp_insn(p["c8_check"] + 12, p["g_ext_cm"], 12)
+        c8_chk[36:40] = b_insn(p["c8_check"] + 36, cm_skip)
+        c8_chk[40:44] = b_insn(p["c8_check"] + 40, cm_cmp + 8)
+        c8_chk[48:52] = b_insn(p["c8_check"] + 48, cm_cmp + 4)
+        data[p["c8_check"] : p["c8_check"] + len(c8_chk)] = c8_chk
+
+        c8_lg = bytearray(
+            asm_at(
+                f"""
+                mov w5, w20
+                ldr x8, [x21]
+                ldr w9, [x8, #0xc]
+                cmp w9, #1
+                b.ne done_log
+                nop
+                ldr w5, [x8, #{g_off}]
+            done_log:
+                nop
+                """
+            )
+        )
+        assert len(c8_lg) == 32 and p["c8_log"] + len(c8_lg) <= p["c8_end"]
+        for off in (20, 28):
+            assert c8_lg[off : off + 4] == (0xD503201F).to_bytes(4, "little"), f"Expected nop at {off}"
+        c8_lg[20:24] = adrp_insn(p["c8_log"] + 20, p["g_ext_cm"], 8)
+        c8_lg[28:32] = b_insn(p["c8_log"] + 28, cm_log + 4)
+        data[p["c8_log"] : p["c8_log"] + len(c8_lg)] = c8_lg
+
+        data[cm_cmp : cm_cmp + 4] = b_insn(cm_cmp, p["c8_check"])
+        data[cm_log : cm_log + 4] = b_insn(cm_log, p["c8_log"])
 
     # 7. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10/HLG video stays 1:1 while SDR UI/subtitles convert cleanly into the active HDR space

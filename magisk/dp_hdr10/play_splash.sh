@@ -104,14 +104,20 @@ if [ "$MODE" = "--hotplug" ]; then
     echo sdr > /data/local/tmp/.hdr_state 2>/dev/null
     /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
-    # Auto-select HDR10/HLG GPU ClientTarget gamut on every cable/adapter hotplug:
-    # VL605 -> mode=5 (FP32 GPU 10-bit RGBA_1010102 DCI-P3 ST.2084 PQ/HLG), all other adapters -> mode=0 (stock BT.2020)
+    # Auto-select HDR10/HLG GPU ClientTarget gamut + 1:1 SDR bypass on every cable/adapter hotplug:
+    # VL605 -> mode=13 (10-bit RGBA_1010102 DCI-P3 PQ/HLG + 1:1 NATIVE SDR deg=0); non-VL605 -> mode=0 (stock BT.2020).
+    PREV_GAMUT="$(getprop vendor.display.dp_hdr_gamut 2>/dev/null)"
     if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
-        setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
+        TARGET_GAMUT="$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)"
     elif echo "$LAST_SDR" | grep -q "Full-VL605"; then
-        setprop vendor.display.dp_hdr_gamut 5 2>/dev/null
+        TARGET_GAMUT="13"
     else
-        setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
+        TARGET_GAMUT="0"
+    fi
+    setprop vendor.display.dp_hdr_gamut "$TARGET_GAMUT" 2>/dev/null
+    echo "$TARGET_GAMUT" > /data/local/tmp/.last_dp_hdr_gamut 2>/dev/null
+    if [ "$PREV_GAMUT" != "$TARGET_GAMUT" ]; then
+        app_process /system/bin Set4KHDR --refresh-cm >/dev/null 2>&1
     fi
     DP_ALT_DEV="port0-partner.0"
     DP_ALT_DRV="/sys/bus/typec/drivers/typec_displayport"

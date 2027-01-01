@@ -265,6 +265,20 @@ public class Set4KHDR {
                 return;
             }
 
+            if (args != null && args.length >= 1 && "--refresh-cm".equals(args[0])) {
+                Method setCM = sc.getDeclaredMethod("setActiveColorMode", ibinderCls, int.class);
+                for (long id : ids) {
+                    if (id != INTERNAL_ID) {
+                        Object token = getToken.invoke(null, id);
+                        setCM.invoke(null, token, 9);
+                        Thread.sleep(150);
+                        setCM.invoke(null, token, 7);
+                        System.out.println("Refreshed ExternalDisplay colorMode (9 -> 7) on display " + id);
+                    }
+                }
+                return;
+            }
+
             Method getSpecs = sc.getDeclaredMethod("getDesiredDisplayModeSpecs", ibinderCls);
             Method setSpecs = sc.getDeclaredMethod("setDesiredDisplayModeSpecs", ibinderCls, Array.newInstance(specsCls, 0).getClass());
             Method overrideHdr = dc.getDeclaredMethod("overrideHdrTypes", ibinderCls, int[].class);
