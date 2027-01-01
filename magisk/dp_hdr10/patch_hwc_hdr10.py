@@ -59,7 +59,8 @@ PROFILES = {
         "c5": 0x1B3E70, "c5_end": 0x1B3EB0,
         "c6": 0x1B3EB0, "c6_end": 0x1B3EF0,
         "helper": 0x1B3EF0, "prop_str": 0x1B3F10,
-        "c7": 0x1B3F30, "c7_end": 0x1B4000,
+        "c7": 0x1B3F30, "c7_end": 0x1B3FE8,
+        "c8": 0x1B3FE8, "c8_end": 0x1B4000,
         "plt_prop_get_int32": 0x1ACC10,
         "plt_cm_get_render_intents": 0x1B2808,
         "plt_cm_set_cm_intent": 0x1B2820,
@@ -72,6 +73,8 @@ PROFILES = {
         "ext_set_cm_ri_hook": 0x17A944,
         "ext_set_cm_hook": 0x17A924,
         "get_ct_prop_hook": 0x0B6B14,
+        "dqe_degamma_hook": 0x174C3C,
+        "dqe_degamma_skip": 0x174ED8,
         "ext_hdr_exc": 0x10AAC0,
         "meta_tbz": 0xCB2FC,
     },
@@ -110,6 +113,14 @@ def bl_insn(src: int, dst: int) -> bytes:
     assert diff % 4 == 0
     imm26 = (diff >> 2) & 0x03FFFFFF
     return (0x94000000 | imm26).to_bytes(4, "little")
+
+
+def bcond_insn(src: int, dst: int, cond: int) -> bytes:
+    diff = dst - src
+    assert diff % 4 == 0
+    imm19 = diff >> 2
+    assert -(1 << 18) <= imm19 < (1 << 18), f"B.cond out of range: {diff}"
+    return (0x54000000 | ((imm19 & 0x7FFFF) << 5) | (cond & 0xF)).to_bytes(4, "little")
 
 
 def adrp_insn(src_pc: int, target_va: int, rd: int) -> bytes:
@@ -180,7 +191,7 @@ def main() -> None:
     HELPER_ADDR = p["helper"]
     PROP_STR_ADDR = p["prop_str"]
     prop_bytes = b"vendor.display.dp_hdr_mask\x00"
-    cave_end = p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes))
+    cave_end = p["c8_end"] if "c8_end" in p else (p["c7_end"] if has_gamut else (PROP_STR_ADDR + len(prop_bytes)))
     assert all(b == 0 for b in data[p["c1"] : cave_end]), "Code cave region is not zero!"
     data[PROP_STR_ADDR : PROP_STR_ADDR + len(prop_bytes)] = prop_bytes
 
@@ -564,6 +575,35 @@ def main() -> None:
         hook = p["get_ct_prop_hook"]
         assert data[hook - 4 : hook] == (0xD503245F).to_bytes(4, "little"), f"Missing bti c before 0x{hook:x}"
         data[hook : hook + 4] = b_insn(hook, p["c7"])
+
+    # 6b. gs101::ExynosDisplayDrmInterfaceModule::setDisplayColorSetting:
+    #     Skip DEGAMMA_LUT and GAMMA_LUT (REGAMMA) upload on ExternalDisplay ONLY (mType == 1; PrimaryDisplay untouched).
+    #     Eliminates Google's stock sRGB->2.2 DEGAMMA near-black lift (x=2/1023 -> 93/4095 = +12x grey floor in SDR!)
+    #     cleanly via DRM atomic commit (deg_con=0, reg_con=0) with zero rainbow glitch and zero kernel revert.
+    if "dqe_degamma_hook" in p:
+        dg_hook = p["dqe_degamma_hook"]
+        dg_skip = p["dqe_degamma_skip"]
+        orig_insn = data[dg_hook : dg_hook + 4]
+        assert orig_insn == (0xF9401660).to_bytes(4, "little"), (
+            f"Unexpected insn at 0x{dg_hook:x}: {orig_insn.hex()}"
+        )
+        c8 = bytearray(
+            asm_at(
+                """
+                ldr x8, [x19, #0x8]
+                ldr w8, [x8, #0xc]
+                cmp w8, #1
+                nop
+                ldr x0, [x19, #0x28]
+                nop
+                """
+            )
+        )
+        assert len(c8) == 24 and p["c8"] + len(c8) <= p["c8_end"]
+        c8[12:16] = bcond_insn(p["c8"] + 12, dg_skip, 0)  # b.eq dg_skip
+        c8[20:24] = b_insn(p["c8"] + 20, dg_hook + 4)     # b resume PrimaryDisplay
+        data[p["c8"] : p["c8"] + len(c8)] = c8
+        data[dg_hook : dg_hook + 4] = b_insn(dg_hook, p["c8"])
 
     # 7. ExynosExternalDisplay::getHDRException: force GPU RenderEngine CLIENT composition for HDR layers
     # on External Display so HDR10/HLG video stays 1:1 while SDR UI/subtitles convert cleanly into the active HDR space

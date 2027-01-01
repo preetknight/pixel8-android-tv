@@ -109,11 +109,11 @@ if [ "$(cat /sys/devices/platform/110f0000.drmdp/drm-displayport/hpd 2>/dev/null
     BOOT_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
     # Auto-select HDR10/HLG GPU ClientTarget gamut:
     # VL605 PCON ignores AVI BT.2020 colorimetry (and Tensor G3 lacks MSA MISC1[6]), so enable exact FP32 GPU
-    # DCI-P3 ST.2084 PQ/HLG (mode=1) for VL605 while keeping stock BT.2020 (mode=0) on all other adapters.
+    # 10-bit RGBA_1010102 DCI-P3 ST.2084 PQ/HLG (mode=5) for VL605 while keeping stock BT.2020 (mode=0) on all other adapters.
     if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
         setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
     elif echo "$BOOT_SDR" | grep -q "Full-VL605"; then
-        setprop vendor.display.dp_hdr_gamut 1 2>/dev/null
+        setprop vendor.display.dp_hdr_gamut 5 2>/dev/null
     else
         setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
     fi

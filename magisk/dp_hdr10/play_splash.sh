@@ -105,11 +105,11 @@ if [ "$MODE" = "--hotplug" ]; then
     /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
     # Auto-select HDR10/HLG GPU ClientTarget gamut on every cable/adapter hotplug:
-    # VL605 -> mode=1 (FP32 GPU DCI-P3 ST.2084 PQ/HLG), all other adapters -> mode=0 (stock BT.2020)
+    # VL605 -> mode=5 (FP32 GPU 10-bit RGBA_1010102 DCI-P3 ST.2084 PQ/HLG), all other adapters -> mode=0 (stock BT.2020)
     if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
         setprop vendor.display.dp_hdr_gamut "$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)" 2>/dev/null
     elif echo "$LAST_SDR" | grep -q "Full-VL605"; then
-        setprop vendor.display.dp_hdr_gamut 1 2>/dev/null
+        setprop vendor.display.dp_hdr_gamut 5 2>/dev/null
     else
         setprop vendor.display.dp_hdr_gamut 0 2>/dev/null
     fi
