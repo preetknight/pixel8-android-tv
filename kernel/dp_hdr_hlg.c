@@ -65,11 +65,15 @@ static inline void writel_raw(u32 val, volatile void *addr) {
     __asm__ __volatile__("str %w0, [%1]" :: "r"(val), "r"(addr) : "memory");
 }
 
-static inline u32 detect_vl605(void) {
-    u8 oui[3] = { 0U, 0U, 0U };
-    if (dp_dpcd_read_for_hdcp22(0x0500U, 3U, oui) == 0 &&
-        oui[0] == 0x00U && oui[1] == 0x1FU && oui[2] == 0xF2U) {
-        return 1U;
+/* Returns: 1 = VIA Labs VL605 (Cable Matters), 2 = Capstone CS5563 "cHDMIb" (Hagibis), 0 = other/TMDS */
+static inline u32 detect_bridge(void) {
+    u8 id[9] = { 0U };
+    if (dp_dpcd_read_for_hdcp22(0x0500U, 9U, id) == 0) {
+        if (id[0] == 0x00U && id[1] == 0x1FU && id[2] == 0xF2U)
+            return 1U;
+        if (id[3] == 'c' && id[4] == 'H' && id[5] == 'D' &&
+            id[6] == 'M' && id[7] == 'I' && id[8] == 'b')
+            return 2U;
     }
     return 0U;
 }
@@ -137,7 +141,10 @@ __asm__(
 );
 __attribute__((section(".text.init_fn")))
 int init_module(void) {
-    u32 is_vl605 = detect_vl605();
+    u32 bridge = detect_bridge();
+    u32 is_vl605 = (bridge == 1U);
+    u32 is_cs5563 = (bridge == 2U);
+    u32 full_range = (is_vl605 || is_cs5563);
     volatile u8 *base = (volatile u8 *)ioremap_prot(0x110f5000UL, 0x1000UL, 0x0068000000000f13UL);
     if (!base) return -1;
 
@@ -155,13 +162,15 @@ int init_module(void) {
     writel_raw(0x00565420U, base + 0xc74);
     writel_raw(0x00000001U, base + 0xc78);
 
-    // 2. Enable Tensor G3 native HDR/PPS gate (0x5104=1) + SDP Splitting (0x5C00=1) + stock DP 1.2 native InfoFrames (0x5C0C=0)
+    // 2. Enable Tensor G3 native HDR/PPS gate (0x5104=1) + SDP Splitting (0x5C00=1)
     writel_raw(1U, base + 0x104);
     writel_raw(1U, base + 0xc00);
     writel_raw(0U, base + 0xc0c);
 
-    // 3. Universal Native AVI InfoFrame (0x5C40, bit 2): PB1=0x12 (RGB), PB2=0xE8 (C=3 Extended, 16:9),
-    //    PB3=0x68 (EC=6 BT.2020 + Q=2 Full) on VIA VL605, PB3=0x64 (EC=6 BT.2020 + Q=1 Limited) on CS5563 / TMDS bridges.
+    // 3. AVI InfoFrame:
+    //    - CS5563 ("cHDMIb"): DP 1.4 SDP v1.3 AVI (0x5CC0, bit 5), PB2=0xE8 (Extended), PB3=0x68 (BT.2020 + Q=2 Full!)
+    //    - VL605: Native AVI (0x5C40, bit 2), PB3=0x68 (Q=2 Full)
+    //    - Other / TMDS: Native AVI (0x5C40, bit 2), PB3=0x64 (BT.2020 + Q=1 Limited)
     u32 orig_avi  = readl_raw(base + 0xc40);
     u32 orig_avi4 = readl_raw(base + 0xc44);
     u32 pb1, vic;
@@ -174,15 +183,30 @@ int init_module(void) {
     }
     if (pb1 != 0x12U) pb1 = 0x12U;
     if (!vic || vic > 127U) vic = 0x61U;
-    u32 pb3 = is_vl605 ? 0x68U : 0x64U;
-    writel_raw(pb1 | (0xe8U << 8) | (pb3 << 16) | (vic << 24), base + 0xc40);
-    writel_raw(0U, base + 0xc44);
-    writel_raw(0U, base + 0xc48);
-    writel_raw(0U, base + 0xc4c);
+    if (is_cs5563) {
+        writel_raw(0x4c1b8200U, base + 0xce4);
+        writel_raw(0x6ed7f500U, base + 0xce8);
+        writel_raw(0x02U | (0x0dU << 8) | (pb1 << 16) | (0xe8U << 24), base + 0xcc0);
+        writel_raw(0x68U | (vic << 8), base + 0xcc4);
+        writel_raw(0U, base + 0xcc8);
+        writel_raw(0U, base + 0xccc);
+        writel_raw(0U, base + 0xcd0);
+        writel_raw(0U, base + 0xcd4);
+        writel_raw(0U, base + 0xcd8);
+        writel_raw(0U, base + 0xcdc);
+        writel_raw(0U, base + 0xce0);
+    } else {
+        u32 pb3 = is_vl605 ? 0x68U : 0x64U;
+        writel_raw(pb1 | (0xe8U << 8) | (pb3 << 16) | (vic << 24), base + 0xc40);
+        writel_raw(0U, base + 0xc44);
+        writel_raw(0U, base + 0xc48);
+        writel_raw(0U, base + 0xc4c);
+    }
 
     // 4. VESA DP 1.4a standard CTA-861.3 Static HLG InfoFrame via General InfoFrame 0x5D84..0x5DA8 (bit 6)
     u32 cur_5c08 = readl_raw(base + 0xc08);
-    int hdr_changed = ((cur_5c08 & 0x40U) == 0U) || ((cur_5c08 & 0x30U) != 0U) ||
+    int hdr_changed = ((cur_5c08 & 0x40U) == 0U) ||
+                      (is_cs5563 ? ((cur_5c08 & 0x10U) != 0U) : ((cur_5c08 & 0x30U) != 0U)) ||
                       (readl_raw(base + 0xd84) != 0x4c1d8700U) || (readl_raw(base + 0xd88) != 0x6ea62d00U) ||
                       (readl_raw(base + 0xd8c) != 0x00031a01U);
     if (hdr_changed) {
@@ -198,17 +222,27 @@ int init_module(void) {
         writel_raw(0x00000000U, base + 0xda8);
     }
 
-    u32 upd = hdr_changed ? 0x45U : 0x05U;
-    writel_raw(readl_raw(base + 0xc04) | upd, base + 0xc04);
-    writel_raw((cur_5c08 & ~0x30U) | 0x45U, base + 0xc08);
+    if (is_cs5563) {
+        u32 upd = hdr_changed ? 0x61U : 0x21U;
+        writel_raw(readl_raw(base + 0xc04) | upd, base + 0xc04);
+        writel_raw((cur_5c08 & ~0x14U) | 0x61U, base + 0xc08);
+    } else {
+        u32 upd = hdr_changed ? 0x45U : 0x05U;
+        writel_raw(readl_raw(base + 0xc04) | upd, base + 0xc04);
+        writel_raw((cur_5c08 & ~0x30U) | 0x45U, base + 0xc08);
+    }
 
-    // 5. Program Tensor G3 DQE1 GAMMA_MATRIX (Full Range OFF on VL605, Limited ON on CS5563/TMDS)
-    apply_dqe1_hdr(dp_ctrl, is_vl605);
+    // 5. Program Tensor G3 DQE1 GAMMA_MATRIX (Full Range OFF on VL605 & CS5563, Limited ON on TMDS bridges)
+    apply_dqe1_hdr(dp_ctrl, full_range);
 
+    const char *tag = is_vl605  ? (is10 ? "10b-Full-VL605"  : "8b-Full-VL605")
+                    : is_cs5563 ? (is10 ? "10b-Full-CS5563" : "8b-Full-CS5563")
+                                : (is10 ? "10b-Lim"         : "8b-Lim");
     _printk("dp_hdr_hlg: 0x5d84 DP1.4a HLG (%s) mute=%u fade=%u chg=%d avi=%08x/%08x 5c08=%08x\n",
-            is_vl605 ? (is10 ? "10b-Full-VL605" : "8b-Full-VL605") : (is10 ? "10b-Lim" : "8b-Lim"),
-            mute, fade, hdr_changed,
-            readl_raw(base + 0xc40), readl_raw(base + 0xc44), readl_raw(base + 0xc08));
+            tag, mute, fade, hdr_changed,
+            is_cs5563 ? readl_raw(base + 0xcc0) : readl_raw(base + 0xc40),
+            is_cs5563 ? readl_raw(base + 0xcc4) : readl_raw(base + 0xc44),
+            readl_raw(base + 0xc08));
 
     iounmap((void *)base);
     return -1;

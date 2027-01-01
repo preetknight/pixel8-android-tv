@@ -402,7 +402,8 @@ def main() -> None:
 
     # 4. gs101::ExynosExternalDisplayModule::setColorModeWithRenderIntent:
     #    save raw requested external colorMode -> g_ext_cm (when supported), map BT2100_PQ(11)/HLG(12) -> NATIVE(0),
-    #    and optionally map SRGB(7) -> NATIVE(0) when vendor.display.dp_hdr_gamut bit 3 (8) is set (clean 1:1 SDR bypass!).
+    #    and optionally map SDR modes SRGB(7) & DISPLAY_P3(9) -> NATIVE(0) when vendor.display.dp_hdr_gamut bit 3 (8)
+    #    is set (clean 1:1 SDR bypass + prevents Tensor G3 10-bit DISPLAY_P3 exynos_dither_update solarization!).
     data[p["ext_set_cm_ri_hook"] : p["ext_set_cm_ri_hook"] + 4] = b_insn(p["ext_set_cm_ri_hook"], p["c5"])
     if has_gamut and "gamut_helper" in p:
         g_off = p["g_ext_cm"] & 0xFFF
@@ -411,19 +412,19 @@ def main() -> None:
                 f"""
                 nop
                 str w1, [x9, #{g_off}]
+                cbz w1, 1f
                 cmp w1, #11
                 b.eq 0f
                 cmp w1, #12
                 b.eq 0f
-                cmp w1, #7
-                b.ne 1f
-                stp x29, x30, [sp, #-32]!
-                stp x0, x2, [sp, #16]
+                stp x29, x30, [sp, #-48]!
+                stp x0, x1, [sp, #16]
+                str x2, [sp, #32]
                 nop
                 mov w9, w0
-                ldp x0, x2, [sp, #16]
-                ldp x29, x30, [sp], #32
-                mov w1, #7
+                ldr x2, [sp, #32]
+                ldp x0, x1, [sp, #16]
+                ldp x29, x30, [sp], #48
                 tbz w9, #3, 1f
             0:
                 mov w1, wzr

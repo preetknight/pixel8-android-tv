@@ -105,12 +105,16 @@ if [ "$MODE" = "--hotplug" ]; then
     /system/bin/insmod /data/local/tmp/dp_hdr_sdr.ko mute=1 2>/dev/null
     LAST_SDR="$(dmesg 2>/dev/null | grep "dp_hdr_sdr: 0x5d84" | tail -n 1)"
     # Auto-select HDR10/HLG GPU ClientTarget gamut + 1:1 SDR bypass on every cable/adapter hotplug:
-    # VL605 -> mode=13 (10-bit RGBA_1010102 DCI-P3 PQ/HLG + 1:1 NATIVE SDR deg=0); non-VL605 -> mode=0 (stock BT.2020).
+    # - VL605 (Cable Matters) -> mode=13 (10-bit RGBA_1010102 DCI-P3 PQ/HLG + 1:1 NATIVE SDR deg=0)
+    # - CS5563 (Hagibis)      -> mode=12 (10-bit RGBA_1010102 Native BT.2020 PQ/HLG + 1:1 NATIVE SDR deg=0)
+    # - Other / HDMI 2.0 TMDS -> mode=0  (stock BT.2020)
     PREV_GAMUT="$(getprop vendor.display.dp_hdr_gamut 2>/dev/null)"
     if [ -f /data/local/tmp/.dp_hdr_gamut ]; then
         TARGET_GAMUT="$(cat /data/local/tmp/.dp_hdr_gamut 2>/dev/null)"
     elif echo "$LAST_SDR" | grep -q "Full-VL605"; then
         TARGET_GAMUT="13"
+    elif echo "$LAST_SDR" | grep -q "Full-CS5563"; then
+        TARGET_GAMUT="12"
     else
         TARGET_GAMUT="0"
     fi
