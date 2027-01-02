@@ -7,7 +7,7 @@
 Turn a rooted **Google Pixel 8 (`shiba`, Tensor G3, Android 17 `CP4A.261205.008.B2` / Kernel `6.1.172`)** into a flagship **4K 59.94Hz RGB 4:4:4 BT.2020 HDR10 + Native HLG Android TV box**—complete with:
 - **Native 4K 60 FPS "Google Pixel TV" boot & HDMI hotplug animation** + **48 kHz stereo cinema whoosh & deep sub-bass boom startup chime**
 - **System-wide Apple TV / Google TV Pure Crossfade app transitions** (zero sideways phone slides, zero Tensor G3 4K AFBC scaling line glitches)
-- **Universal DP 1.4a InfoFrame kernel modules + Tensor G3 `DQE1` 60 FPS Cinema Fade curtains** (auto-detects **VIA Labs `VL605`** for native 10-bit Full Range `0–1023` + 1:1 linear SDR `DEGAMMA` LUT & **CS5563 / TMDS** bridges for calibrated Limited Range, automatic 4K HDR / Full HD SDR TV EDID detection)
+- **Universal DP 1.4a InfoFrame kernel modules + Tensor G3 `DQE1` 60 FPS Cinema Fade curtains** (auto-detects **Capstone `CS5563` — UGREEN 8K 140W PD / Hagibis** & **VIA Labs `VL605`** for native **10-bit RGB Full Range `0–1023`** + 1:1 linear SDR `DEGAMMA` LUT, and HDMI 2.0 TMDS bridges for calibrated Limited Range, with automatic 4K HDR / Full HD SDR TV EDID detection)
 - **Google TV Streamer Voice Remote** with **100% offline BLE TV IR setup**, **14 KB self-calibrating kernel virtual mouse + YouTube/Netflix shortcuts + physical Find My Remote side button**, and **automatic Android 17 Settings Compose D-Pad scroll fix**
 - **True 55–60% `max77759` hardware bypass charging**, **USB-C sink-only Deep Sleep overnight fix**, and a **3-layer permanent A/B OS OTA blocker**
 
@@ -76,10 +76,11 @@ Built from scratch to bypass stock Pixel 8 external DisplayPort limits (`1080p` 
 
 Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matching Tensor G3 `6.1.172-android14-11-g685790ab5382-ab16614533`, kCFI hashes, and `__versions` CRCs) directly drive DisplayPort MMIO (`0x110f5000`), `DECON1` (`0x19471000`), and `DQE1` (`0x194E0000`):
 
-- **Universal DP 1.4a InfoFrame Engine (8-bit TMDS & 10-bit HDMI 2.1 FRL — `VIA Labs VL605` & `CS5563`):**
-  - Auto-detects **VIA Labs `VL605`** (`DPCD 0x0500 OUI == 00:1F:F2`) vs **`CS5563` / HDMI 2.0 TMDS** bridges in `<1 ms` via `dp_dpcd_read_for_hdcp22`:
-    - On **`VL605`** (e.g. **Cable Matters 48Gbps 140W USB-C to HDMI 2.1 Adapter**): automatically unlocks **hardware 10-bit RGB + HDMI 2.1 FRL (`RGB 10B 4L8`)** by overriding VL605's 8-bit Base EDID Byte 20 (`dp_drvdata->connector.display_info.bpc` `8 → 12`, `max_bpc = 10`, with automatic `--bounce-10b` behind the pure-black boot/hotplug splash curtain), outputs **native Full Range `0–1023`** (`DQE1 GAMMA_MATRIX OFF`, `AVI Q=2 Full`: `0x08` SDR / `0x68` BT.2020 HDR10 & HLG) for 1,024 untouched 10-bit steps per channel, and replaces Android's lifted phone `sRGB → 2.2` `DEGAMMA` Y-table (`0x1848..0x1888`) with an exact **1:1 linear identity LUT (`y = 4x`, keeping `DEGAMMA_CON=1` & `REGAMMA_CON=1` intact)** for zero near-black grey lift and zero rainbow glitches.
-    - On **`CS5563` / HDMI 2.0 TMDS** bridges: drives universal `PB1-first` `BT.2020 RGB Q=1 Limited` (HDR10/HLG) & `BT.709 RGB Q=1 Limited` (SDR) paired with Tensor G3 `DQE1 GAMMA_MATRIX` Limited Range calibration.
+- **Universal DP 1.4a InfoFrame Engine (8-bit TMDS & 10-bit HDMI 2.1 FRL — `Capstone CS5563` & `VIA Labs VL605`):**
+  - Auto-detects **Capstone `CS5563`** (`DPCD 0x0503 == "cHDMIb"`, e.g. **UGREEN 8K USB-C to HDMI 2.1 Cable `CM875` 140W PD** / Hagibis `SWC10`), **VIA Labs `VL605`** (`DPCD 0x0500 OUI == 00:1F:F2`), and standard **HDMI 2.0 TMDS** bridges in `<1 ms` via `dp_dpcd_read_for_hdcp22`:
+    - On **`CS5563`** (**Recommended: UGREEN CM875 8K USB-C to HDMI 2.1 Cable 140W PD** with custom `V20.00.39.27` firmware): outputs **native 10-bit RGB Full Range `0–1023`** (`DQE1 GAMMA_MATRIX OFF`, 1:1 linear `DEGAMMA` LUT `y = 4x`, DP 1.4 SDP v1.3 AVI `Q=2 Full` with **True Native `BT.2020`** on LG OLED `Color Gamut = Auto Detect`), trains **`4K 59.94Hz RGB 10B 4L8` (32 Gbps)** with `Pre_Emphasis=00` in both USB-C orientations, and runs our **standalone closed-loop FRL Dynamic ACR CTS Servo** inside the adapter MCU for **0.0 ppm drift / zero 5-minute audio dropouts**.
+    - On **`VL605`** (e.g. **Cable Matters 48Gbps 140W USB-C to HDMI 2.1 Adapter**): automatically unlocks **hardware 10-bit RGB + HDMI 2.1 FRL (`RGB 10B 4L8`)** by overriding VL605's 8-bit Base EDID Byte 20 (`dp_drvdata->connector.display_info.bpc` `8 → 12`, `max_bpc = 10`, with automatic `--bounce-10b`), outputs **native Full Range `0–1023`** + 1:1 linear `DEGAMMA` LUT (note: VL605 drops DP Extended Colorimetry `BT.2020` on LG `Auto Detect`).
+    - On **HDMI 2.0 TMDS** bridges (e.g. Anker Nano `A87E0`): drives universal `PB1-first` `BT.2020 RGB Q=1 Limited` (HDR10/HLG) & `BT.709 RGB Q=1 Limited` (SDR) paired with Tensor G3 `DQE1 GAMMA_MATRIX` Limited Range calibration.
   - Uses Tensor G3's VESA DP 1.4a standard General InfoFrame (`0x5D84..0x5DA8`, `HB=0x4c1d8700`, `PB=0x6ea62d00`, `bit 6`) for full **26-byte CTA-861.3 DRM** (`EOTF=2` HDR10 PQ with live per-movie `w1..w6` primaries/nits/`MaxCLL`/`MaxFALL`, `EOTF=3` HLG, and explicit `EOTF=0` SDR exit).
   - Transmits genuine **SPD InfoFrame (`0x83`)**: Vendor `"Google"`, Product `"Google Pixel TV"`, `SDI = 0x01` (Digital STB).
 - **Tensor G3 `DQE1 GAMMA_MATRIX` Hardware Limited-Range & 60 FPS Cinema Fade:**
@@ -187,14 +188,21 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
 ## Hardware & Cable Notes
 
 - **Phone:** Rooted **Google Pixel 8 (`shiba`, Tensor G3)** with Magisk (`31.1+`).
-- **Cable:** Direct **4-lane USB-C to HDMI** adapter with PD pass-through:
-  - *18 Gbps HDMI 2.0 (`dp_bpc=8`, auto-detected):* e.g. **Anker Nano USB-C to HDMI 140W PD (`A87E0`)** → `4K 59.94Hz RGB 8B TM` (17.82 Gbps full RGB 4:4:4 + dynamic BT.2020 HDR10/HLG).
-  - *48 Gbps HDMI 2.1 FRL (`dp_bpc=10`, auto-detected):*
-    - **Recommended (100% Stock Adapter FW + Native 10-bit Full Range `0–1023`):** **Cable Matters 48Gbps USB-C to HDMI 2.1 Adapter with 140W PD (`VIA Labs VL605`)** + certified Ultra High Speed / Ultra96 HDMI 2.1 cable → automatic **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4 Full Range `0–1023`, 1,024 steps/channel, USB-IF certified 140W PD 3.1 EPR, zero adapter firmware modification required).
-    - **Alternative (Custom Patched Built-In Cable):** **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** → true **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps 10-bit RGB 4:4:4 Limited Range `64–940`).
-    - **Custom `CS5563` HDMI 2.1 FRL + Universal TMDS Firmware Fix (`tools/cs5563_frl_fix/`):** Stock Hagibis `CS5563` firmware (`V20.00.41.01`) freezes dynamic HDR10/AVI InfoFrame updates once in steady-state FRL (`state 23`) and overflows its AXI packet counter after 6 toggles. Our open-source RV32IMC patcher (`patch_cs5563.py`) + macOS/Linux USB flasher (`flash_cs5563.py`, no Windows required; never touches the permanent `VID 1F29` Stage-1 recovery bootloader) builds **`V20.00.41.05`** from your own stock Hagibis `.bin` to enable unlimited atomic HDR10/HLG/SDR switching, auto-detecting universal `PB1-first` + `Ver/Len` `DP AVI` forwarding in **both** HDMI 2.1 FRL (4K OLED) and HDMI 1.4/2.0 TMDS (1080p / 4K LED TVs), FRL SPD (`0x83`) forwarding into AXI ch0 Slot 2, and safe `4L6 → 4L8` (32 Gbps) link margin on `>= 32 Gbps` TVs while keeping Mac/other hosts 100% stock.
-    - Manual bit-depth override anytime: `echo 8 > /data/local/tmp/.dp_bpc` or `echo 10 > /data/local/tmp/.dp_bpc` (remove file for automatic detection).
-- **Power:** Use a **30W–60W+ USB-C PD wall charger** with a quality USB-C cable into the adapter's PD port.
+- **Recommended Cable for This Project (Best Overall — True 10-bit Full Range + True `BT.2020` + Zero Audio Dropouts):**
+  - **UGREEN 8K USB-C to HDMI 2.1 Cable with 140W PD (`CM875`, `Capstone/ASL CS5563/CS556E`)** — **strongly recommended** for this build:
+    - All-in-one heavy-duty braided 8K cable (no separate HDMI cable needed) with **140W PD 3.1** pass-through and clean HBR3 8.1 Gbps training (`Pre_Emphasis = 00` in **both** USB-C orientations).
+    - Outputs true **`4K 59.94Hz RGB 10B 4L8`** (32 Gbps HDMI 2.1 FRL, **10-bit RGB 4:4:4 Full Range `0–1023`**) with **True Native `BT.2020`** on LG OLED `Color Gamut = Auto Detect` and `Video Range = Auto`.
+    - **Custom `UGREEN CM875` Firmware `V20.00.39.27` (`tools/cs5563_frl_fix/`):** Dump your own cable's stock flash over USB (`dump_ugreen_flash.py`), build **`V20.00.39.27`** (`patch_ugreen_cm875.py` + `frl_cts_servo.c`, preserving 100% of UGREEN's 140W PD and braided-cable PHY EQ calibration table `0x3B9B6..0x3B9BF`), and flash safely on macOS/Linux (`flash_ugreen.py`, never touches the `VID 1F29` Stage-1 recovery bootloader):
+      1. **Standalone Closed-Loop FRL Dynamic ACR CTS Servo (`frl_cts_servo.c`):** Stock `CS5563` sends static FRL `CTS = 437500` on its own 40 MHz crystal, causing a ~40 ppm clock drift that triggers a `<1 s` audio dropout every ~4.5–5 minutes on HDMI 2.1 TVs. Our MCU servo reads the live VPLL divider (`0x46:a4..b0`) + hardware CTS (`0x40:0x3278..7a`), auto-locks the exact pipeline gear ratio, and applies Q8 sigma-delta dithering to `0x31:0x65..67` for **0.0 ppm drift / zero audio blips** across all FRL rates & sample rates.
+      2. **Unlimited Atomic FRL HDR10 / HLG / SDR Switching:** Fixes stock AXI slot overflow, adds steady-state `state 23` HDR/AVI/SPD polling, atomic AXI pause/update, universal DP 1.2/1.3+ `BT.2020` + `Q=2 Full` AVI forwarding (FRL + TMDS), FRL SPD (`"Google Pixel TV"`) forwarding, and `4L6 → 4L8` (32 Gbps) link margin.
+- **Other Supported Adapters / Cables:**
+  - *48 Gbps HDMI 2.1 FRL Alternatives (`dp_bpc=10`, auto-detected):*
+    - **Hagibis SWC10 8K60Hz 100W PD (`Capstone/ASL CS5563`)** — supported via `patch_cs5563.py` + `flash_cs5563.py` (`V20.00.41.05`).
+    - **Cable Matters 48Gbps USB-C to HDMI 2.1 Adapter 140W PD (`VIA Labs VL605`)** + Ultra High Speed HDMI 2.1 cable — works with 100% stock adapter firmware (`4K 59.94Hz RGB 10B 4L8` Full Range, 0 audio dropouts), though `VL605` strips DP Extended Colorimetry `BT.2020` on LG `Auto Detect` (falls back to P3/Native).
+  - *18 Gbps HDMI 2.0 (`dp_bpc=8`, auto-detected):* e.g. **Anker Nano USB-C to HDMI 140W PD (`A87E0`)** → `4K 59.94Hz RGB 8B TM` (17.82 Gbps full RGB 4:4:4 Limited Range + dynamic BT.2020 HDR10/HLG).
+  - Manual bit-depth override anytime: `echo 8 > /data/local/tmp/.dp_bpc` or `echo 10 > /data/local/tmp/.dp_bpc` (remove file for automatic detection).
+- **Tensor G3 4K60 10-bit AFBC Note:** Keep **Disable HW Overlays ON** (`service call SurfaceFlinger 1008 i32 1`, GPU `CLIENT` composition) to eliminate Tensor G3 Exynos HWC DPP 4K60 10-bit static-line glitches during HDR/SDR UI transitions across all HDMI 2.1 adapters.
+- **Power:** Use a **30W–60W+ USB-C PD wall charger** with a quality USB-C cable into the UGREEN 8K cable's PD port.
 
 ---
 
@@ -247,8 +255,12 @@ Three KASLR-independent out-of-tree Android 6.1 GKI AArch64 kernel modules (matc
     └── enable_tcpip.sh                       # Persistent wireless ADB on port 5555
 └── tools/
     └── cs5563_frl_fix/
-        ├── patch_cs5563.py                   # RV32IMC patcher (stock V20.00.41.01 -> V20.00.41.05: FRL 4L8, state-23 HDR, atomic AXI, universal FRL+TMDS AVI & SPD)
-        └── flash_cs5563.py                   # Safe macOS/Linux libusb flasher (128 KB user partition only; verifies all 4 CRCs)
+        ├── dump_ugreen_flash.py              # Read-only 256 KB SPI flash dumper for UGREEN CM875 8K cable (verifies all 4 CRCs)
+        ├── patch_ugreen_cm875.py             # RV32IMC + C patcher for UGREEN CM875 8K (V20.00.39.24 -> V20.00.39.27: FRL 4L8, BT.2020 Full AVI, SPD, & closed-loop FRL CTS audio servo)
+        ├── frl_cts_servo.c                   # Standalone closed-loop HDMI 2.1 FRL Dynamic ACR CTS Servo (0.0 ppm drift, eliminates 5-min audio blips)
+        ├── flash_ugreen.py                   # Safe macOS/Linux libusb flasher for UGREEN CM875 8K (128 KB app partition only; preserves 140W PD & PHY EQ)
+        ├── patch_cs5563.py                   # RV32IMC patcher for Hagibis SWC10 (stock V20.00.41.01 -> V20.00.41.05)
+        └── flash_cs5563.py                   # Safe macOS/Linux libusb flasher for Hagibis SWC10
 ```
 
 ---
